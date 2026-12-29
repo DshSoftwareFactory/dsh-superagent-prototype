@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [v0.1.0-augmented.9] - 2026-12-29
+
 ### Fixed
 
 - **Reviews of new pull requests cover only the pull request:** The `pr-review` rule compared a pull request with the checkout's copy of the base branch, which nothing updates after the clone. On an older checkout the review also covered everything merged since, which wasted tokens and could make GitHub refuse the review for comments outside the pull request, and it failed for a base branch created after the clone. The rule (`src/fork-rules.ts`) now fetches the base before the pull request. Upgrading: an existing config folder keeps its text, so change the `pr-review` instruction in `policy.yaml`, or in the panel, by hand: it should run `git fetch origin <base>` before `git fetch origin pull/<n>/head` ([#40](https://github.com/DshSoftwareFactory/dsh-superagent-prototype/pull/40), [`99b5e8e`](https://github.com/DshSoftwareFactory/dsh-superagent-prototype/commit/99b5e8e)).
@@ -115,7 +117,8 @@ Initial tagged release of the `augmented` fork, summarizing all changes since up
 - **DSH 0.2.2 and 0.2.3 prerelease support:** Widen `engines.dsh` in `package.json` to `^0.2.1-alpha.2 || ^0.2.2-alpha.2 || ^0.2.3-alpha.1` so the plugin loads without version exemptions on newer DSH prereleases ([`7cad13d`](https://github.com/louisremi/dsh-superagent-prototype/commit/7cad13d)).
 - **Corepack pnpm verification:** Pin `packageManager` in `package.json` to `pnpm@11.7.0` with its `+sha512` integrity hash so Corepack verifies downloads during container builds ([`c4bad78`](https://github.com/louisremi/dsh-superagent-prototype/commit/c4bad78)).
 
-[Unreleased]: https://github.com/louisremi/dsh-superagent-prototype/compare/v0.1.0-augmented.8...augmented
+[Unreleased]: https://github.com/louisremi/dsh-superagent-prototype/compare/v0.1.0-augmented.9...augmented
+[v0.1.0-augmented.9]: https://github.com/louisremi/dsh-superagent-prototype/compare/v0.1.0-augmented.8...v0.1.0-augmented.9
 [v0.1.0-augmented.8]: https://github.com/louisremi/dsh-superagent-prototype/compare/v0.1.0-augmented.7...v0.1.0-augmented.8
 [v0.1.0-augmented.7]: https://github.com/louisremi/dsh-superagent-prototype/compare/v0.1.0-augmented.6...v0.1.0-augmented.7
 [v0.1.0-augmented.6]: https://github.com/louisremi/dsh-superagent-prototype/compare/v0.1.0-augmented.5...v0.1.0-augmented.6
