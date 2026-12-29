@@ -9,7 +9,7 @@ import { consumerRetry } from './feishu-loops.ts'
 import { health, type SourceContext } from './host.ts'
 import { cursorAt, POLL_HORIZON_MS, pollThreads as pollEach } from './poll.ts'
 import { slackNames, slackPages } from './slack-read.ts'
-import { isDirect, slackPeople, slackScope, slackTime, slackTrigger, slackTs, SlackMessageSchema, SOURCE, type SlackMessage } from './slack-trigger.ts'
+import { isDirect, SLACKBOT, slackPeople, slackScope, slackTime, slackTrigger, slackTs, SlackMessageSchema, SOURCE, type SlackMessage } from './slack-trigger.ts'
 import type { SlackConfig } from './slack.ts'
 
 /** When the live connection last started listening; messages before then may have been missed. */
@@ -171,8 +171,8 @@ async function take(ctx: SourceContext, frame: z.infer<typeof FrameSchema>, sign
 }
 
 /** Lists the conversations of the given types that the bot is in. */
-async function joined(commands: Commands, types: string): Promise<{ id: string; name?: string | null | undefined }[]> {
-  const page = z.looseObject({ channels: z.array(z.looseObject({ id: z.string(), name: z.string().nullish() })).default([]),
+async function joined(commands: Commands, types: string): Promise<{ id: string; name?: string | null | undefined; user?: string | null | undefined }[]> {
+  const page = z.looseObject({ channels: z.array(z.looseObject({ id: z.string(), name: z.string().nullish(), user: z.string().nullish() })).default([]),
     response_metadata: z.looseObject({ next_cursor: z.string().optional() }).nullish() })
   const found: z.infer<typeof page>['channels'] = [], cursors = new Set<string>()
   let cursor: string | undefined
@@ -255,7 +255,8 @@ function startAt(ctx: SourceContext, channelId: string, at: string): void {
 }
 /**
  * Recovers the direct messages nobody wrote in lately, or ever, whenever live messages may have been missed. They are too many
- * to read each minute, so they share one cursor. One that cannot be read is tried again with those in use.
+ * to read each minute, so they share one cursor. One that cannot be read is tried again with those in use, except the one with
+ * Slackbot: Slack lists it, but never lets a bot read it.
  */
 async function recoverQuiet(ctx: SourceContext, config: SlackConfig, recovered: ReadonlySet<string>, live: Live, signal: AbortSignal, tally: Tally,
   errors: string[]): Promise<void> {
@@ -265,7 +266,13 @@ async function recoverQuiet(ctx: SourceContext, config: SlackConfig, recovered: 
   if (since === undefined) { ctx.state.set(KV.slack.quiet, started); return }
   if (live.since < Date.parse(since) && Date.parse(started) - Date.parse(since) < THREADS_MS) return
   try {
-    for (const { id } of await joined(ctx.commands.withSignal(signal), 'im')) {
+    for (const { id, user } of await joined(ctx.commands.withSignal(signal), 'im')) {
+      if (user === SLACKBOT) {
+        // Earlier versions saved it as one in use.
+        const { [id]: saved, ...directs } = ctx.state.get(KV.slack.directs) ?? {}
+        if (saved) ctx.state.set(KV.slack.directs, directs)
+        continue
+      }
       if (recovered.has(id)) continue
       startAt(ctx, id, since)
       try { await recoverChannel(ctx, id, live, signal, tally) }
