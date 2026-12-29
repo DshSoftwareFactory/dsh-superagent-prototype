@@ -356,6 +356,25 @@ describe('Slack recovery', () => {
     expect(Object.keys(h.store.get(KV.slack.directs)!).sort()).toEqual(['DNEW', 'DOLD'])
     expect(h.health['slack-history']).toMatchObject({ state: 'ready' })
   })
+  it('leaves out the conversation with Slackbot, which Slack lists but refuses to read, and forgets one saved earlier', async () => {
+    const h = host(), hello = { ts: tsAt(-120), user: 'UALICE', text: 'please fix the login page' }, routes = conversations({ DALICE: [hello] })
+    const slack = fakeSlack({ ...routes, 'users.conversations': () => ({ channels: [{ id: 'DBOT', user: 'USLACKBOT' }, { id: 'DALICE', user: 'UALICE' }] }),
+      'conversations.history': params => params.channel === 'DBOT' ? { error: 'channel_not_found' } : routes['conversations.history']!(params) })
+    const round = () => recoverRound(h.context, { ...h.config, channels: [] }, never(), { since: Date.now() })
+    const reads = () => slack.calls('conversations.history').filter(call => call.channel === 'DBOT').length
+    h.store.set(KV.slack.quiet, minutesAgo(5))
+    await round()
+    expect([h.texts(), reads()]).toEqual([[hello.text], 0])
+    expect(h.health['slack-history']).toMatchObject({ state: 'ready' })
+    // Versions without this rule saved it as a conversation to read again each minute.
+    h.store.set(KV.slack.directs, { ...h.store.get(KV.slack.directs), DBOT: minutesAgo(5) }); since(h, 'DBOT', 10)
+    await round()
+    expect(Object.keys(h.store.get(KV.slack.directs)!)).toEqual(['DALICE'])
+    await round()
+    expect([h.texts(), reads()]).toEqual([[hello.text], 1])
+    expect(h.store.get(KV.slack.history('DBOT'))).toBeUndefined()
+    expect(h.health['slack-history']).toMatchObject({ state: 'ready' })
+  })
   it('takes nothing in that was sent in a followed Thread while the Source was off', async () => {
     const h = host(), root = tsAt(-86_400), key = `slack:CTEAM:${root}`
     h.store.threads.save({ key, ref: { source: 'slack', id: `CTEAM:${root}` }, createdAt: minutesAgo(1000), subscriptions: ['ticket'], correlated: [], pending: [], meta: {} })

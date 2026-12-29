@@ -8,7 +8,7 @@ import type { SourceRegistry } from './registry.ts'
 import { sendSlack, slackLink } from './slack-channel.ts'
 import { refreshChannelNames, runSlack } from './slack-loops.ts'
 import { slackThreadContext, slackUsers, userName, type SlackUser } from './slack-read.ts'
-import { isDirect, slackParent, slackScope, slackThreadId, SOURCE } from './slack-trigger.ts'
+import { isDirect, SLACKBOT, slackParent, slackScope, slackThreadId, SOURCE } from './slack-trigger.ts'
 
 const CHANNEL = /^[CG][A-Z0-9]+$/
 const SlackConfigSchema = SlackBotSchema.extend({
@@ -21,7 +21,7 @@ const SlackConfigSchema = SlackBotSchema.extend({
 }).strict()
 export type SlackConfig = z.infer<typeof SlackConfigSchema>
 /** Whether a channel member may join the allowed list: an active, full member of the bot's own workspace or organization, not a guest or a bot. */
-const colleague = (user: SlackUser, bot: SlackBot): boolean => !user.is_bot && !user.deleted && !user.is_restricted && !user.is_ultra_restricted && user.id !== 'USLACKBOT'
+const colleague = (user: SlackUser, bot: SlackBot): boolean => !user.is_bot && !user.deleted && !user.is_restricted && !user.is_ultra_restricted && user.id !== SLACKBOT
   && (user.team_id === bot.teamId || (!!bot.enterpriseId && user.enterprise_user?.enterprise_id === bot.enterpriseId))
 const MembersSchema = z.looseObject({ members: z.array(z.string()), response_metadata: z.looseObject({ next_cursor: z.string().optional() }).nullish() })
 const mentions = { zh: '仅 @', en: '@ only' }

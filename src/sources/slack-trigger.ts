@@ -123,9 +123,11 @@ export function slackText(message: SlackMessage, names: ReadonlyMap<string, stri
   return [...[said(message), ...attachments].map(text => readable(text, names)), ...slackFiles(message).map(fileLine)].filter(Boolean).join('\n')
 }
 
+/** Slack's own assistant: neither a person nor an app, with the same ID in every workspace. */
+export const SLACKBOT = 'USLACKBOT'
 /** Who posted a message: the bot's user where it has one, else the integration (`B…`), as for incoming webhooks. */
 export const slackSender = (message: SlackMessage): { id: string; human: boolean } =>
-  ({ id: message.user ?? message.bot_id ?? '', human: !!message.user && !message.bot_id && message.subtype !== 'bot_message' && message.user !== 'USLACKBOT' })
+  ({ id: message.user ?? message.bot_id ?? '', human: !!message.user && !message.bot_id && message.subtype !== 'bot_message' && message.user !== SLACKBOT })
 export const ownMessage = (message: SlackMessage, bot: Pick<SlackBot, 'userId' | 'botId'>): boolean =>
   message.user === bot.userId || message.bot_id === bot.botId
 /** Converts a message into a Trigger; the bot's own messages and system messages give none. */

@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 - **Reviews of new pull requests cover only the pull request:** The `pr-review` rule compared a pull request with the checkout's copy of the base branch, which nothing updates after the clone. On an older checkout the review also covered everything merged since, which wasted tokens and could make GitHub refuse the review for comments outside the pull request, and it failed for a base branch created after the clone. The rule (`src/fork-rules.ts`) now fetches the base before the pull request. Upgrading: an existing config folder keeps its text, so change the `pr-review` instruction in `policy.yaml`, or in the panel, by hand: it should run `git fetch origin <base>` before `git fetch origin pull/<n>/head` ([#40](https://github.com/DshSoftwareFactory/dsh-superagent-prototype/pull/40), [`99b5e8e`](https://github.com/DshSoftwareFactory/dsh-superagent-prototype/commit/99b5e8e)).
+- **Slack no longer shows as failing because of Slackbot:** With direct messages on, the Slack Source reported `conversations.history failed: channel_not_found` from its first minutes on, which could hide a real failure. Slack lists the bot's conversation with Slackbot but does not let it be read, so history recovery (`src/sources/slack-loops.ts`) now leaves it out. Upgrading: nothing to do; an installation that shows the error drops it within minutes of its next start ([#41](https://github.com/DshSoftwareFactory/dsh-superagent-prototype/issues/41)).
 
 ## [v0.1.0-augmented.8] - 2026-12-26
 
