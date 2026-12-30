@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- **README says what this fork is:** It now opens with the fork's own status (beta, not affiliated with DeepSeek) and what it adds, starting with the Slack integration. The "research prototype" notice is presented as DeepSeek's, about the original prototype. Upgrading: nothing to do.
+
 ## [v0.1.0-augmented.9] - 2026-12-29
 
 ### Fixed
