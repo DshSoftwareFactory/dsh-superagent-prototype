@@ -22,7 +22,7 @@ import { KV } from '../kv.ts'
 export class SettingsConflict extends Error {}
 const now = (): string => new Date().toISOString()
 /** Executor settings only the panel may change: shell execution paths, prepare commands, command shims, and the self-review, which no message may turn off. */
-const environment = ({ executor }: SettingsValue) => JSON.stringify([executor.directory, executor.prepare, executor.blockedCommands, executor.selfReviewRounds])
+const environment = ({ executor }: SettingsValue) => JSON.stringify([executor.directory, executor.prepare, executor.blockedCommands, executor.selfReviewRounds, executor.selfReviewMode])
 
 /** Schema parser, settings merger, and non-panel origin guard for one settings block kind. */
 interface Block {

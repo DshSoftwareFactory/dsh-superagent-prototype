@@ -12,7 +12,7 @@ import { ConfigStore, hasConfigFiles, loadConfigDir, normalizeIdentityList, writ
 import { PromptConfigSchema, defaultPrompts, validatePrompts, type PromptConfig } from './app/prompts.ts'
 import { Store } from './app/store.ts'
 import { FORK_RULES, FORK_RULE_GITHUB_CONFIG, applyForkRules } from './fork-rules.ts'
-import { EvalConfigSchema, ExecutorConfigSchema, PolicyConfigSchema, RoleModelSchema, RuleSchema, SettingsSchema,
+import { EvalConfigSchema, ExecutorConfigSchema, PolicyConfigSchema, RoleModelSchema, RuleSchema, SELF_REVIEW_MODES, SettingsSchema,
   type RoleModel, type Settings } from './policy.ts'
 import { DEFAULT_PROMPT_MAX_CHARS } from './limits.ts'
 import { feishuKind } from './sources/feishu.ts'
@@ -71,6 +71,7 @@ export const SeedFileSchema = z.object({
     model: RoleModelSchema.nullable().optional(),
     maxWorkers: z.number().int().optional(),
     selfReviewRounds: z.number().int().optional(),
+    selfReviewMode: z.enum(SELF_REVIEW_MODES).optional(),
     directory: z.string().optional(),
     prepare: z.string().optional(),
     blockedCommands: z.array(z.string()).optional(),
@@ -398,6 +399,7 @@ export function resolveSeedPlan(options: {
     ...envMaxSelfReviewRounds !== undefined
       ? { selfReviewRounds: envMaxSelfReviewRounds }
       : seed?.executor?.selfReviewRounds !== undefined ? { selfReviewRounds: seed.executor.selfReviewRounds } : {},
+    ...seed?.executor?.selfReviewMode !== undefined ? { selfReviewMode: seed.executor.selfReviewMode } : {},
     directory: ticketRoot,
     prepare,
     ...blockedCommands !== undefined ? { blockedCommands } : {},

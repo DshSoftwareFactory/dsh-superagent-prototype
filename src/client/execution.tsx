@@ -3,7 +3,7 @@ import { useRef, useState } from 'react'
 import { TICKET_FILTERS, type TicketFilter } from '../app/api.ts'
 import { LIMITS } from '../limits.ts'
 import { usePoll, type SettingsView, type SourceView, type StateView } from './api.ts'
-import { DisclosureRow, Icon, InfoTip, Input, Pill } from './controls.tsx'
+import { DisclosureRow, Icon, InfoTip, Input, Pill, SegmentedControl } from './controls.tsx'
 import { SaveBar } from './draft.tsx'
 import { usePanel } from './provider.tsx'
 import { TicketLine } from './rows.tsx'
@@ -108,6 +108,12 @@ export function ExecutionSettings() {
             <Input type="number" min={LIMITS.selfReviewRounds.min} max={LIMITS.selfReviewRounds.max} required value={value.selfReviewRounds}
               onChange={event => edit({ selfReviewRounds: event.target.value })} />
           </Field>
+          <Section title={t('selfReviewMode')} hint={t(`selfReviewModeHint.${value.selfReviewMode}`)}>
+            <SegmentedControl className="dt-segmented" label={t('selfReviewMode')} value={value.selfReviewMode}
+              onChange={selfReviewMode => edit({ selfReviewMode })}
+              options={(['native', 'delegate'] as const).map(mode => ({ value: mode, label: t(`selfReviewMode.${mode}`),
+                title: t(`selfReviewModeHint.${mode}`) }))} />
+          </Section>
         </div>
       </Fields>
       <div className="dt-form dt-block">

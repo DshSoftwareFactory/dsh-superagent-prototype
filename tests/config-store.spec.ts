@@ -118,6 +118,18 @@ describe('ConfigStore and loadConfigDir', () => {
     expect(() => loadConfigDir(dir)).toThrow(/selfReviewRounds/)
   })
 
+  it('keeps the self-review mode across a write, and defaults to native for a file from before the setting', () => {
+    const dir = tempDir()
+    writeConfigDir(dir, baseSettings({ executor: { selfReviewMode: 'delegate' } }), defaultPrompts())
+    const path = join(dir, 'executor.yaml')
+    expect(readFileSync(path, 'utf8')).toContain('selfReviewMode: delegate')
+    expect(loadConfigDir(dir).settings.executor.selfReviewMode).toBe('delegate')
+    writeFileSync(path, 'maxWorkers: 2\n')
+    expect(loadConfigDir(dir).settings.executor.selfReviewMode).toBe('native')
+    writeFileSync(path, 'selfReviewMode: both\n')
+    expect(() => loadConfigDir(dir)).toThrow(/selfReviewMode/)
+  })
+
   it('fails closed on missing configDir, missing required files, duplicate .yaml/.yml, or invalid YAML/Zod content', () => {
     const missing = join(tempDir(), 'does-not-exist')
     expect(() => loadConfigDir(missing)).toThrow(/Configuration directory does not exist/)
