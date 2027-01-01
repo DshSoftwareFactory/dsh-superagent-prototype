@@ -513,6 +513,14 @@ describe('github source', () => {
     // A line added while the PR passed for the deliverable is taken back.
     expect(await linkOriginIssue(h, { ...pr, body: 'Prepares the fix.\n\nCloses #7' })).toBe(true)
     expect(api).toHaveBeenCalledWith(expect.anything(), 'pulls/40', '--method', 'PATCH', '-f', 'body=Prepares the fix.\n\nPart of #7')
+    // So is every other way GitHub reads a closing reference, wherever the worker wrote it.
+    for (const [body, partial] of [['Fixes #7.\n\nDetails', 'Part of #7.\n\nDetails'], ['Closes #7\n\n---\nfooter', 'Part of #7\n\n---\nfooter'],
+      ['resolved: acme/widgets#7 and fix https://github.com/acme/widgets/issues/7', 'Part of acme/widgets#7 and Part of https://github.com/acme/widgets/issues/7']]) {
+      api.mockClear()
+      expect(await linkOriginIssue(h, { ...pr, body }), body).toBe(true)
+      expect(api.mock.calls[0]!.at(-1)).toBe(`body=${partial}`)
+    }
+    for (const body of ['Part of #7', 'Fixes #70', 'Prefixes #7']) expect(await linkOriginIssue(h, { ...pr, body }), body).toBe(false)
     // The deliverable on the same branch name is still found beside it, and has its own role.
     await observePull(h, agentsPull(41, 'agent/fix-7'))
     expect(h.store.tickets.get('t7')!.follows).toEqual([{ thread: 'github:40', own: true, prerequisite: true }, { thread: 'github:41', own: true }])

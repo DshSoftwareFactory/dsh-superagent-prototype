@@ -147,7 +147,7 @@ When a prerequisite merges, or closes without merging, the Ticket gets an Input 
 
 A `ready` Report on a Ticket that has only prerequisites asks people to review them. It does not end the Ticket while one is open or its close is unread; afterwards it ends the Ticket as completed.
 
-The Ticket's own prerequisites are subscribed to like its other pull requests. Their descriptions never close the Issue the Ticket started on: a `Closes #<number>` line at the end becomes `Part of #<number>`.
+The Ticket's own prerequisites are subscribed to like its other pull requests. Merging one must not close the Issue the Ticket started on, so on the next poll every closing reference to that Issue in its description, such as `Fixes #<number>`, becomes `Part of #<number>`. Closing keywords in commit messages cannot be changed this way; the Executor is told not to write them.
 
 A pull request the agent did not open, such as a release bot's, can be a prerequisite of any number of Tickets. They only wait for its end: its comments and CI reach none of them, and its messages grant nothing. `orchestrator_thread_unrelated` ends the wait.
 
