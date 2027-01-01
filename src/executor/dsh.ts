@@ -10,6 +10,7 @@ import type { AssessmentOutcome, Assignment, EngineForExecutor, Execution, Execu
 import type { Machine } from '../deployment.ts'
 import { originRepository, runAsWorker, verifyDirectory } from '../infra/environment.ts'
 import { sameName } from '../infra/text.ts'
+import { notListed, type Repository } from '../sources/github-repository.ts'
 import { allowedSender, type Settings } from '../policy.ts'
 import type { Store } from '../app/store.ts'
 import { Later, type Effects } from '../app/effects.ts'
@@ -80,9 +81,14 @@ export interface ExecutorHost {
   sourceLink(trigger: Trigger, signal?: AbortSignal): Promise<{ source_url?: string; source_url_read?: string }>
   /** Stored Trigger of the message `trigger` replies to, when it replies to one. */
   repliedTo(trigger: Trigger): Trigger | undefined
-  /** The name of the repository a ticket that started on `trigger` works in. */
+  /**
+   * The key of the repository work on `trigger` belongs in.
+   * @throws UserError when it left the GitHub Source's list.
+   */
   repository(trigger?: Trigger): string
-  isDefaultRepository(name: string): boolean
+  /** The repository on the GitHub Source's list with this key, which `undefined` leaves to the first one. */
+  repositoryOf(key: string | undefined): Repository | undefined
+  isDefaultRepository(repository: Repository): boolean
   /** Whether the GitHub Source's list has more than one repository. */
   severalRepositories(): boolean
 }
@@ -265,8 +271,8 @@ export class DshExecutor implements Executor {
    * @throws PrepareFailed with the command's output when the prepare command fails.
    */
   private async prepareDirectory(ticket: Ticket): Promise<void> {
-    const repository = ticket.execution?.repository?.toLowerCase()
-    if (!repository || !this.host.severalRepositories()) { await this.runPrepare(ticket); return }
+    if (!this.host.severalRepositories()) { await this.runPrepare(ticket); return }
+    const repository = ticket.execution?.repository ?? ''
     const turn = (this.prepares.get(repository) ?? Promise.resolve()).then(() => this.runPrepare(ticket))
     // The next one runs whether or not this one works, and the last one leaves nothing behind.
     const settled: Promise<void> = turn.catch(() => {}).then(() => { if (this.prepares.get(repository) === settled) this.prepares.delete(repository) })
@@ -290,16 +296,27 @@ export class DshExecutor implements Executor {
     await verifyDirectory(directory, this.host.context.subprocess, this.host.lifetime)
   }
   /**
+   * The repository a ticket works in, which bounds what its worker may change: a worker neither starts nor gets a message once
+   * it left the GitHub Source's list, whatever let the ticket go on, such as a message in the chat it came from.
+   * @throws Error while it is not on the list.
+   */
+  private ticketRepository(ticket: Ticket): Repository {
+    const repository = this.host.repositoryOf(ticket.execution?.repository)
+    if (!repository) throw new Error(`${notListed(ticket.execution?.repository || 'This ticket\'s repository')}, so its worker may not go on. List it again, or stop the ticket.`)
+    return repository
+  }
+  /**
    * Refuses a directory that holds another repository than it should: a prepare command written for one repository checks that
    * one out for every ticket, and a worker would push to the wrong place. Checked at each launch, since a directory that
    * exists is not prepared again. The default repository is left alone, whose clone may have a mirror as its origin.
    * @throws PrepareFailed when the directory's `origin` is another repository.
    */
-  private async verifyRepository(directory: string, repository: string | undefined): Promise<void> {
-    if (!repository || this.host.isDefaultRepository(repository)) return
+  private async verifyRepository(directory: string, repository: Repository): Promise<void> {
+    if (this.host.isDefaultRepository(repository)) return
     const origin = await originRepository(directory, this.host.context.subprocess, this.host.lifetime)
-    if (origin && !sameName(origin, repository)) {
-      throw new PrepareFailed(`The prepare command checked out ${origin} where ${repository} belongs. Make it use the clone of `
+    // A clone made before a rename keeps the old name, which GitHub still takes; the key holds the first name.
+    if (origin && !sameName(origin, repository.name) && !sameName(origin, repository.key)) {
+      throw new PrepareFailed(`The prepare command checked out ${origin} where ${repository.name} belongs. Make it use the clone of `
         + `$DSH_SUPERAGENT_GITHUB_REPOSITORY, as docs/006-deployment.md shows, then remove ${directory} and retry.`)
     }
   }
@@ -353,6 +370,7 @@ export class DshExecutor implements Executor {
         }
         const input = ticket.inputs.find(item => item.id === inputId)
         try {
+          this.ticketRepository(ticket)
           // Recreate the worker session if it was externally deleted.
           if (!this.host.context.agents.get(sessionId as SessionId)) {
             await this.host.sessions.ensure(sessionId, ticket.execution?.directory ?? '', ticket.title, 'worker')
@@ -475,12 +493,13 @@ export class DshExecutor implements Executor {
     const source = sourceTrigger(this.host, ticket)
     const workspace = ticket.execution?.directory ?? ''
     if (!current()) return
+    const repository = this.ticketRepository(ticket)
     // Prepare the workspace directory once; an existing directory counts as already prepared, including worktrees created before `prepare` commands existed.
     if (!await stat(workspace).then(() => true, () => false)) {
       await this.prepareDirectory(ticket)
       if (!current()) return
     }
-    await this.verifyRepository(workspace, ticket.execution?.repository)
+    await this.verifyRepository(workspace, repository)
     if (!current()) return
     const sessionId = workerSessionId(ticket.id)
     const agent = await this.host.sessions.ensure(sessionId, workspace, ticket.title, 'worker')

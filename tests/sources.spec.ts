@@ -30,8 +30,8 @@ function host(overrides: Partial<SourceContextDeps> = {}) {
   const settings = SettingsSchema.parse({ policy: { sources: { feishu: { allowed: [{ id: 'ou_alice', name: 'Alice' }], syncChat: 'oc_team' }, github: { allowed: [{ id: 'alice' }] } } }, eval: { mode: 'auto' }, sources: { feishu: { enabled: true, config: { chats: [{ chatId: 'oc_team', listen: 'mentions' }, { chatId: 'oc_observed', listen: 'all' }], directMessages: true } } } })
   store.setSettings(settings)
   const board = new HealthBoard()
-  const sources = new SourceRegistry(() => store.settings(), board)
   const deployment = overrides.deployment ?? testDeployment()
+  const sources = new SourceRegistry(() => store.settings(), board, undefined, () => ({ repositories: deployment.repositories }))
   sources.register(feishuKind); sources.register(githubKind)
   const assessor: Assessor = { request: vi.fn(async () => {}) }
   const executor: Executor = { start: vi.fn(async () => {}), deliver: vi.fn(async () => {}), stop: vi.fn(async () => {}) }
@@ -1410,8 +1410,8 @@ describe('several GitHub repositories', () => {
     expect(triggers.map(trigger => trigger.threads[0]!.id).sort()).toEqual(['12', 'acme/always-on#12'])
     expect(new Set(triggers.map(trigger => trigger.id)).size).toBe(2)
     const other = triggers.find(trigger => trigger.threads[0]!.id !== '12')!, first = triggers.find(trigger => trigger.threads[0]!.id === '12')!
-    expect(other).toMatchObject({ meta: { repository: 'Acme/Always-On', number: 12 },
-      channel: { thread: 'github:acme/always-on#12', address: { repository: 'Acme/Always-On', number: '12' } } })
+    expect(other).toMatchObject({ meta: { repository: 'acme/always-on', number: 12 },
+      channel: { thread: 'github:acme/always-on#12', address: { repository: 'acme/always-on', number: '12' } } })
     // The first repository's records look as they did when it was the only one.
     expect(first.id).toBe(key('github-issue', '12'))
     expect(first.meta).not.toHaveProperty('repository')
@@ -1510,10 +1510,37 @@ describe('several GitHub repositories', () => {
     expect(h.store.get('github-stream:issues')).toBeDefined()
     expect(h.store.threads.get('github:acme/always-on#15')!.meta.pollError).toContain('not on the GitHub Source\'s list')
     expect(ticket()).not.toHaveProperty('ended')
-    expect(h.sources.scope({ source: 'github', meta: { repository: 'Acme/Always-On', number: 1 } })).toEqual({ listened: false, reason: 'repository_not_watched' })
+    expect(h.sources.scope({ source: 'github', meta: { repository: 'acme/always-on', number: 1 } })).toEqual({ listened: false, reason: 'repository_not_watched' })
     const channel = githubChannel(12, undefined, alwaysOn)
     expect(h.sources.channelAllowed(channel)).toBe(false)
     expect(await githubKind.channel!.send({ commands: h.commands }, { id: 'm', channel, text: 'x', kind: 'reply' })).toBe('gone')
+    h.store.close()
+  })
+  it('goes on with a repository under its new name, which the list and the records do not have', async () => {
+    // Listed as acme/always-on, which GitHub now calls Acme/Always-Up.
+    const renamed = { name: 'Acme/Always-Up', key: 'acme/always-on' }
+    const h = several([widgets, renamed])
+    answer({ notifications: [notified('Acme/Always-Up', 12)], 'repos/Acme/Always-Up/issues/12': opened('Acme/Always-Up', 12), 'repos/Acme/Always-Up/issues/12/comments': [] })
+    h.store.set('github-since', '2026-09-08T00:00:00.000Z')
+    await pollRound(h)
+    const [trigger] = h.receive.mock.calls[0]!
+    expect(h.store.triggers.disposition(trigger.id)).not.toHaveProperty('filtered')
+    expect(h.sources.scope({ source: 'github', meta: trigger.meta })).toMatchObject({ listened: true })
+    expect(h.sources.channelAllowed(trigger.channel!)).toBe(true)
+    // What was recorded before the rename still finds it, and not a new repository that took the old name.
+    const taken = { name: 'acme/always-on', key: 'acme/always-on~3' }
+    const calls = answer({ 'repos/Acme/Always-Up/issues/12/comments': [] })
+    await githubKind.channel!.send({ commands: new Commands(() => testDeployment({ repositories: [widgets, renamed, taken] }), {}, new AbortController().signal) },
+      { id: 'm', channel: githubChannel(12, undefined, alwaysOn), text: 'Done', kind: 'reply' })
+    expect(new Set(paths(calls))).toEqual(new Set(['repos/Acme/Always-Up/issues/12/comments']))
+    expect(referenced([widgets, renamed, taken], 'acme/always-on#12').repository).toBe(renamed)
+    h.store.close()
+  })
+  it('stops with the first repository too, whose records name none', async () => {
+    const h = several([alwaysOn], { repository: 'acme/always-on' })
+    expect(h.sources.scope({ source: 'github', meta: { number: 1, kind: 'issue' } })).toEqual({ listened: false, reason: 'repository_not_watched' })
+    expect(h.sources.channelAllowed(githubChannel(1))).toBe(false)
+    expect(h.sources.scope({ source: 'github', meta: { repository: 'acme/always-on', number: 1, kind: 'issue' } })).toMatchObject({ listened: true })
     h.store.close()
   })
   it('posts a reply in the repository it is for', async () => {
@@ -1527,7 +1554,9 @@ describe('several GitHub repositories', () => {
     const repositories = [widgets, alwaysOn]
     const find = (query: string, trigger?: object) => githubKind.find!(query, { repositories, ...trigger ? { trigger: { source: 'github', ...trigger } as Trigger } : {} }).threads
     expect(find('#12')).toEqual(['github:12', 'github:acme/always-on#12'])
-    expect(find('#12', { meta: { repository: 'Acme/Always-On' } })).toEqual(['github:acme/always-on#12'])
+    expect(find('#12', { meta: { repository: 'acme/always-on' } })).toEqual(['github:acme/always-on#12'])
+    // A message of a repository that left the list means none of the others'.
+    expect(find('#12', { meta: { repository: 'acme/gone' } })).toEqual([])
     expect(find('#12', { meta: {} })).toEqual(['github:12'])
     expect(find('acme/always-on#12', { meta: {} })).toEqual(['github:acme/always-on#12'])
     expect(find('https://github.com/Acme/Always-On/pull/12#issuecomment-1')).toEqual(['github:acme/always-on#12'])

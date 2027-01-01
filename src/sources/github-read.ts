@@ -3,7 +3,7 @@ import { z } from 'zod'
 import type { ThreadFact } from '../core/index.ts'
 import { validItems, type Commands, type Tally } from '../infra/commands.ts'
 import { CommentSchema, IssueSchema, isHumanLogin, reviewPlace, type GithubComment } from './github-trigger.ts'
-import { repositoryOf, type Repository } from './github-repository.ts'
+import { notListed, repositoryMeant, repositoryOf, type Repository } from './github-repository.ts'
 import type { ContextMessage, ThreadContext } from './kind.ts'
 
 const CheckSchema = z.looseObject({ name: z.string(), status: z.string(), conclusion: z.string().nullable() })
@@ -108,8 +108,9 @@ export async function readGithub(all: Commands, resource: string, home?: Reposit
   const named = /^github\/([^/]+\/[^/]+)\/((?:issues|pulls|commits)\/.+)$/.exec(resource)
   const path = named?.[2] ?? resource.slice('github/'.length)
   if (!named && home?.key) throw new Error(`Name the repository: ${githubResource(home, path)} for this ticket's`)
-  const repository = repositoryOf(all.deployment.repositories, named?.[1])
-  if (!repository) throw new Error(`${named?.[1] ?? 'The first repository'} is not on the GitHub Source's list`)
+  const { repositories } = all.deployment
+  const repository = named ? repositoryMeant(repositories, named[1]!) : repositoryOf(repositories)
+  if (!repository) throw new Error(notListed(named?.[1] ?? 'The first repository'))
   return readRepository(all.for(repository.name), path, section => githubResource(repository, section))
 }
 async function readRepository(commands: Commands, resource: string, qualified: (path: string) => string): Promise<unknown> {
@@ -179,7 +180,7 @@ export const githubThreadContext: ThreadContext<unknown> = {
     }
     const number = Number(trigger.meta.number)
     const repository = repositoryOf(all.deployment.repositories, trigger.meta.repository)
-    if (!repository) throw new Error('The repository is not on the GitHub Source\'s list')
+    if (!repository) throw new Error(notListed())
     const commands = all.for(repository.name)
     if (trigger.meta.kind === 'inline' && typeof trigger.meta.commentId === 'number') {
       const thread = await reviewThread(commands, number, trigger.meta.commentId)

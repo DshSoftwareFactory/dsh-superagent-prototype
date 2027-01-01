@@ -4,7 +4,7 @@ import { basename } from 'node:path'
 import { promisify } from 'node:util'
 import { z } from 'zod'
 import type { Deployment, SlackBot } from '../deployment.ts'
-import { repositoryOf } from '../sources/github-repository.ts'
+import { notListed, repositoryMeant } from '../sources/github-repository.ts'
 import { readToken, slackCall, slackDownload } from './slack-api.ts'
 
 const exec = promisify(execFile)
@@ -86,8 +86,8 @@ export class Commands {
    * @throws when it is not on the GitHub Source's list.
    */
   for(name: string): Commands {
-    const repository = repositoryOf(this.deployment.repositories, name)
-    if (!name || !repository) throw new Error(`${name || 'The repository'} is not on the GitHub Source's list`)
+    const repository = repositoryMeant(this.deployment.repositories, name)
+    if (!repository) throw new Error(notListed(name || undefined))
     return repository.name === this.repository ? this : new Commands(this.resolved, this.environment, this.signal, this.waits, repository.name)
   }
   async run(program: string, args: string[], cwd?: string): Promise<string> {

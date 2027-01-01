@@ -34,8 +34,8 @@ import { registerHttp, type HttpHost } from './http.ts'
 import type { LinkTarget } from './views/records.ts'
 import { candidateCard, repliedTo, sourceLink, type LinkHost } from './links.ts'
 import { eventNotice, followupNotice } from './notices.ts'
-import { pullEndNotices, triggerRepository } from '../sources/github-pull.ts'
-import { sameName } from '../infra/text.ts'
+import { pullEndNotices, workRepository } from '../sources/github-pull.ts'
+import { repositoryOf } from '../sources/github-repository.ts'
 import { HealthBoard } from '../infra/health.ts'
 import { Outbox } from './outbox.ts'
 import { Passes } from './passes.ts'
@@ -123,7 +123,7 @@ export class Runtime extends Service implements SourceHost {
         if (kind.policy?.sync) void this.ready?.then(() => this.settings.syncable().includes(kind.kind) ? this.settings.sync(kind.kind) : undefined)
           .catch(() => { /* sync() records its failure in health. */ })
         return () => {}
-      })
+      }, () => setup.configured() ? { repositories: setup.deployment.repositories } : {})
       const links: LinkHost = { store, links: this.sourceLinks, commands, sources, lifetime: this.lifetime }
       const link = (trigger: Trigger, signal?: AbortSignal) => sourceLink(links, trigger, signal)
       const environment = (ticket: Ticket) => this.ticketEnvironment(ticket)
@@ -139,8 +139,9 @@ export class Runtime extends Service implements SourceHost {
       this.executor = new DshExecutor({ context: ctx, get engine() { return runtime.engine }, store, effects, health: board.claim('worker'), machine,
         lifetime: this.lifetime, sessions, closing: () => this.closing(), paused: () => this.paused(), environment, sourceLink: link,
         repliedTo: trigger => repliedTo({ store, sources }, trigger),
-        repository: trigger => (triggerRepository(setup.deployment.repositories, trigger) ?? setup.deployment.repositories[0]!).name,
-        isDefaultRepository: name => sameName(name, setup.deployment.repository),
+        repository: trigger => workRepository(setup.deployment.repositories, trigger).key,
+        repositoryOf: key => repositoryOf(setup.deployment.repositories, key),
+        isDefaultRepository: repository => repository.name === setup.deployment.repository,
         severalRepositories: () => setup.deployment.repositories.length > 1 })
       this.assessor = new MasterAssessor({ get engine() { return runtime.engine }, commands, get deployment() { return setup.deployment }, effects,
         settings: () => store.settings(), paused: () => this.paused(), threadContext: trigger => sources.threadContext(trigger),
