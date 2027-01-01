@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { Commands } from '../src/infra/commands.ts'
-import { testDeployment } from './fixtures/deployment.ts'
+import { testDeployment, WIDGETS } from './fixtures/deployment.ts'
 import { readGithub, pullChecks } from '../src/sources/github-read.ts'
 
 const commands = new Commands(() => testDeployment(), {}, new AbortController().signal)
@@ -8,7 +8,7 @@ afterEach(() => vi.restoreAllMocks())
 
 it('reads a bounded comment page and exposes the next page reference', async () => {
   const gh = vi.spyOn(commands, 'gh').mockResolvedValue(Array.from({ length: 20 }, (_, id) => ({ id, body: 'comment' })))
-  expect(await readGithub(commands, 'github/issues/123/comments/2')).toMatchObject({ next_resource: 'github/issues/123/comments/3' })
+  expect(await readGithub(commands, 'github/issues/123/comments/2')).toMatchObject({ next_resource: 'github/acme/widgets/issues/123/comments/3' })
   expect(gh).toHaveBeenCalledWith(['api', 'repos/acme/widgets/issues/123/comments?per_page=20&page=2'])
 })
 
@@ -32,10 +32,18 @@ it('reads any requested PR’s CI on demand without restricting the author', asy
   const gh = vi.spyOn(commands, 'gh').mockResolvedValueOnce({ head: { sha: 'abc' }, user: { login: 'another-author' } }).mockResolvedValueOnce([{ check_runs: [] }])
   vi.spyOn(commands, 'pages').mockResolvedValue([])
   expect(await readGithub(commands, 'github/pulls/123/checks')).toEqual({ head: 'abc', checks: [], statuses: [] })
-  // A worker in another repository must say which #123 it means.
+  await expect(readGithub(commands, 'github/acme/secret/pulls/123', WIDGETS)).rejects.toThrow('not on the GitHub Source')
+  expect(gh).toHaveBeenCalledTimes(2)
+})
+
+it('reads a number without a repository in the ticket\'s own, and in the main Session only while one is listed', async () => {
   const home = { name: 'acme/always-on', key: 'acme/always-on' }
-  await expect(readGithub(commands, 'github/pulls/123/checks', home)).rejects.toThrow('github/acme/always-on/pulls/123/checks')
-  await expect(readGithub(commands, 'github/acme/secret/pulls/123', home)).rejects.toThrow('not on the GitHub Source')
+  const several = new Commands(() => testDeployment({ repositories: [WIDGETS, home] }), {}, new AbortController().signal)
+  const gh = vi.spyOn(Commands.prototype, 'gh').mockResolvedValue([])
+  await readGithub(several, 'github/issues/123/comments', home)
+  await readGithub(several, 'github/acme/widgets/issues/123/comments', home)
+  expect(gh.mock.calls.map(([args]) => args[1]!.split('?')[0])).toEqual(['repos/acme/always-on/issues/123/comments', 'repos/acme/widgets/issues/123/comments'])
+  await expect(readGithub(several, 'github/issues/123/comments')).rejects.toThrow('Name the repository, as github/<owner>/<name>/issues/123/comments: acme/widgets, acme/always-on')
   expect(gh).toHaveBeenCalledTimes(2)
 })
 

@@ -122,6 +122,13 @@ export function executorTools(host: ExecutorToolsHost, ticket: Ticket): Tool[] {
         return host.store.atomic(() => {
           const refused = pull && claimPull(host.github, ticketId, pull, args.pr_role ?? undefined)
           if (refused) throw new Error(refused)
+          const followed = pull && host.store.tickets.get(ticketId)!.follows?.find(item => item.thread === `github:${pullId(pull)}`)
+          const role = followed ? pullRequests({ follows: [followed] })[0]!.role : args.pr_role ?? (repository.key === own.key ? 'deliverable' : 'prerequisite')
+          // Nothing will wake the ticket for a prerequisite that ended before it was followed, and ready would end the ticket with its work undone.
+          if (pull && !followed && role === 'prerequisite' && pull.state !== 'open' && args.state === 'ready') {
+            throw new Error(`PR ${repository.name}#${pull.number} ${pull.merged ? 'has merged' : 'was closed without merging'} already, so there is nothing to wait for and this report was not recorded. `
+              + 'Go on with the work that follows it, and report ready without this pr_number once that is done')
+          }
           const report = { state: args.state, summary: args.summary, ...(args.human_action !== undefined ? { question: args.human_action } : {}),
             ...(args.question_for_trigger_id ? { askedBy: args.question_for_trigger_id } : {}),
             ...(args.reply_to_trigger_id ? { answers: args.reply_to_trigger_id } : {}) }
@@ -130,8 +137,6 @@ export function executorTools(host: ExecutorToolsHost, ticket: Ticket): Tool[] {
           if (relay) host.sessions.relay(relay.id, relay.text)
           const notification = relay ? 'orchestrator' : 'internal_only'
           // GitHub's state as just read, so a worker does not wait for a prerequisite that merged before the ticket followed it.
-          const followed = pull && updated.follows?.find(item => item.thread === `github:${pullId(pull)}`)
-          const role = followed ? pullRequests({ follows: [followed] })[0]!.role : args.pr_role ?? (repository.key === own.key ? 'deliverable' : 'prerequisite')
           const pr = pull && { ...repository.key === own.key ? {} : { repository: repository.name }, number: pull.number, role, state: pull.merged ? 'merged' : pull.state }
           return { reported: true, notification, ...(updated.attention ? { attention: updated.attention } : {}), ...(pr ? { pull_request: pr } : {}) }
         })

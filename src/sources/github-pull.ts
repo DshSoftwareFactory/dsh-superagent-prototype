@@ -4,7 +4,7 @@ import { key, liveTicket, UserError, waitsOnly, type Follow, type OutboundMessag
 import type { Deployment } from '../deployment.ts'
 import { escapeRegExp, sameName } from '../infra/text.ts'
 import type { SourceContext } from './host.ts'
-import { FIRST, locate, parseThreadId, repositoryOf, shortName, threadId, type Located, type Repository } from './github-repository.ts'
+import { locate, parseThreadId, repositoryOf, shortName, threadId, writable, type Located, type Repository } from './github-repository.ts'
 import { githubPage, SOURCE, UserSchema } from './github-trigger.ts'
 
 const PullSchema = z.looseObject({
@@ -13,12 +13,11 @@ const PullSchema = z.looseObject({
   merged: z.boolean().optional(), merged_at: z.string().nullish(), closed_at: z.string().nullish(), auto_merge: z.unknown().optional(),
   head: z.looseObject({ sha: z.string(), ref: z.string(), repo: z.looseObject({ full_name: z.string() }).nullish() }),
 })
-/** `repository` is the one the PR is in, the first one when left out. */
-export type Pull = z.infer<typeof PullSchema> & { number: number; repository?: Repository }
+export type Pull = z.infer<typeof PullSchema> & { number: number; repository: Repository }
 export const readPull = async (ctx: SourceContext, { repository, number }: Pick<Located, 'repository' | 'number'>, signal?: AbortSignal): Promise<Pull> =>
   ({ ...await ctx.commands.for(repository.name).withSignal(signal).api(PullSchema, `pulls/${number}`), number, repository })
 /** The id of a PR's Thread, which names the PR among those of every repository. */
-export const pullId = (pr: Pick<Pull, 'number' | 'repository'>): string => threadId(pr.repository ?? FIRST, pr.number)
+export const pullId = (pr: Pick<Pull, 'number' | 'repository'>): string => threadId(pr.repository, pr.number)
 const pullOfThread = (thread: string) => thread.startsWith(`${SOURCE}:`) ? parseThreadId(thread.slice(SOURCE.length + 1)) : undefined
 /** The Thread ids of the PRs a ticket follows, or of those still open. */
 export const pullsOf = (ticket: Pick<Ticket, 'follows'>, open = false): string[] =>
@@ -32,11 +31,11 @@ export const pullOf = (ticket: Pick<Ticket, 'follows'>): number | undefined => {
   const id = [deliverables(ticket), ticket].flatMap(item => pullsOf(item, true).at(-1) ?? pullsOf(item).at(-1) ?? [])[0]
   return id === undefined ? undefined : parseThreadId(id)?.number
 }
-/** Every PR a ticket follows, with its repository unless that is the first one, its role and its state. */
+/** Every PR a ticket follows, with its repository's key, its role and its state. */
 export const pullRequests = (ticket: Pick<Ticket, 'follows'>):
-  { repository?: string; number: number; role: PullRole; state: 'open' | 'merged' | 'closed' }[] => (ticket.follows ?? []).flatMap(item => {
+  { repository: string; number: number; role: PullRole; state: 'open' | 'merged' | 'closed' }[] => (ticket.follows ?? []).flatMap(item => {
   const pull = pullOfThread(item.thread)
-  return pull ? [{ ...pull.key ? { repository: pull.key } : {}, number: pull.number, role: item.prerequisite ? 'prerequisite' as const : 'deliverable' as const,
+  return pull ? [{ repository: pull.key, number: pull.number, role: item.prerequisite ? 'prerequisite' as const : 'deliverable' as const,
     state: item.closed?.outcome ?? 'open' as const }] : []
 })
 /** The tickets with a part in an open PR, rather than only waiting for it. */
@@ -45,24 +44,33 @@ const workingOn = (ctx: SourceContext, id: string): Ticket[] =>
 /** True when no open ticket has a part in the PR, so only its end matters. */
 export const onlyAwaited = (ctx: SourceContext, id: string): boolean => !workingOn(ctx, id).length
 /** True when the PR was opened by the agent account from a branch in the PR's own repository (not a fork). */
-export const agentPull = (pr: { user: { login: string }; head?: { repo?: { full_name: string } | null } | null; repository?: Repository },
-  deployment: Pick<Deployment, 'github' | 'repositories'>): boolean => sameName(pr.user.login, deployment.github.login)
-  && sameName(pr.head?.repo?.full_name ?? '', (pr.repository ?? repositoryOf(deployment.repositories))?.name ?? '')
+export const agentPull = (pr: { user: { login: string }; head?: { repo?: { full_name: string } | null } | null; repository: Repository },
+  deployment: Pick<Deployment, 'github'>): boolean => sameName(pr.user.login, deployment.github.login)
+  && sameName(pr.head?.repo?.full_name ?? '', pr.repository.name)
 /** The repository of a GitHub Trigger; undefined for another Source's Trigger and for a repository that left the list. */
 export const triggerRepository = (repositories: readonly Repository[], trigger?: Pick<Trigger, 'source' | 'meta'>): Repository | undefined =>
   trigger?.source === SOURCE ? repositoryOf(repositories, trigger.meta.repository) : undefined
 /**
- * The repository work on a Trigger belongs in: a GitHub Trigger's own, and the default one for another Source's.
- * @throws UserError when a GitHub Trigger's repository left the list: its request must not be carried out somewhere else.
+ * The repository a Trigger is about: a GitHub Trigger's own, and the default one for another Source's.
+ * @throws UserError when a GitHub Trigger's repository left the list: nothing may be read or done for it somewhere else.
  */
-export function workRepository(repositories: readonly Repository[], trigger?: Pick<Trigger, 'source' | 'meta'>): Repository {
+export function requestRepository(repositories: readonly Repository[], trigger?: Pick<Trigger, 'source' | 'meta'>): Repository {
   const repository = trigger?.source === SOURCE ? triggerRepository(repositories, trigger) : repositories[0]
   if (!repository) throw new UserError('repositoryNotListed')
   return repository
 }
 /**
- * The repository a ticket works in, which its accept recorded; one accepted when there was only one works in the first.
- * Undefined once it left the list, when the ticket may change nothing any more.
+ * The repository work on a Trigger belongs in (see `requestRepository`).
+ * @throws UserError also when the agent cannot push there.
+ */
+export function workRepository(repositories: readonly Repository[], trigger?: Pick<Trigger, 'source' | 'meta'>): Repository {
+  const repository = requestRepository(repositories, trigger)
+  if (!writable(repository)) throw new UserError('repositoryNotWritable', { repository: repository.name })
+  return repository
+}
+/**
+ * The repository a ticket works in, which its accept recorded; undefined once it left the list, when the ticket may change
+ * nothing any more.
  */
 export const ticketRepository = ({ deployment }: Pick<SourceContext, 'deployment'>, ticket: Pick<Ticket, 'execution'>): Repository | undefined =>
   repositoryOf(deployment.repositories, ticket.execution?.repository)
@@ -71,7 +79,7 @@ export const ticketBranch = (ticket: Pick<Ticket, 'execution'>, ref: string): bo
   !!ticket.execution?.name && ref.split('/').at(-1) === ticket.execution.name
 const AUTO_MERGE_ON: ThreadFact = { label: { zh: '自动合并', en: 'Auto-merge' }, value: { zh: '已开启', en: 'on' } }
 
-const elsewhere = (ticket: Ticket, pr: Pull): boolean => (ticket.execution?.repository ?? '') !== (pr.repository ?? FIRST).key
+const elsewhere = (ticket: Ticket, pr: Pull): boolean => ticket.execution?.repository !== pr.repository.key
 /**
  * Validates and binds an open PR to a ticket when the PR is either the ticket's origin PR or an agent-authored PR on the ticket's branch, enforcing that one PR binds to at most one open ticket.
  * As a prerequisite, any other PR may be bound too, by several tickets: they only wait for it (see `Follow.prerequisite`).
@@ -163,7 +171,7 @@ export async function linkOriginIssue(ctx: SourceContext, pr: Pull, signal?: Abo
   const ticket = ctx.tickets.open().find(own)
   const issue = ticket && originIssue(ctx, ticket)
   if (!issue) return false
-  const repository = pr.repository ?? repositoryOf(ctx.deployment.repositories)!
+  const { repository } = pr
   const write = own(ticket)!.prerequisite ? partialBody : closingBody
   const body = write(pr.body, issue.number, issue.repository.key === repository.key ? undefined : issue.repository.name)
   if (body === undefined) return false
@@ -171,7 +179,7 @@ export async function linkOriginIssue(ctx: SourceContext, pr: Pull, signal?: Abo
   return true
 }
 function bind(ctx: SourceContext, ticketId: string, pr: Pull, own: boolean, prerequisite: boolean): void {
-  const at = { repository: pr.repository ?? FIRST, number: pr.number, id: pullId(pr) }
+  const at = { repository: pr.repository, number: pr.number, id: pullId(pr) }
   ctx.atomic(() => {
     ctx.tickets.bindThread(ticketId, { source: SOURCE, id: at.id }, own, prerequisite)
     ctx.threads.patch(`github:${at.id}`, { number: pr.number, isPr: true, url: pr.html_url, prAuthor: pr.user.login })
@@ -205,7 +213,7 @@ export function pullEndNotices(ticket: Ticket, request: string, repositories: re
   const follow = latest(follows.filter(item => item.own)) ?? latest(follows)
   if ((outcome !== 'merged' && outcome !== 'closed') || !follow) return []
   const { key: repositoryKey, number } = pullOfThread(follow.thread)!
-  const repository = repositories.find(item => item.key === repositoryKey) ?? { name: repositoryKey, key: repositoryKey }
+  const repository = repositoryOf(repositories, repositoryKey) ?? { name: repositoryKey, key: repositoryKey }
   const url = githubPage(repository.name, number, true), name = shortName(repository, number)
   const chinese = /\p{Script=Han}/u.test(request) && !/[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(request)
   const text = chinese

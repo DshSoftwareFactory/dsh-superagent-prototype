@@ -12,7 +12,7 @@ import type { GithubComment, PullRef } from './github-trigger.ts'
 import { linkOriginIssue, nameThread, observePull, onlyAwaited, pullsOf, readPull, triggerRepository, type Pull } from './github-pull.ts'
 import { ciThreadId, locate, notListed, parseThreadId, repositoryNamed, repositoryOf, shortName, threadId, type Located, type Repository } from './github-repository.ts'
 import { health, sourceContext, type Health, type SourceContext } from './host.ts'
-import { KV } from '../kv.ts'
+import { KV, type Key } from '../kv.ts'
 import { cursorAt, pause, POLL_HORIZON_MS, pollThreads as pollEach } from './poll.ts'
 import type { Localized, ResolvedScope, SourceKind } from './kind.ts'
 import { z } from 'zod'
@@ -38,8 +38,8 @@ export type GithubConfig = z.infer<typeof GithubConfigSchema>
 const OBSERVED = { issues: 'observeIssues', pulls: 'observePulls', comments: 'observeComments', ci: 'observeCi' } as const
 type Scope = keyof typeof OBSERVED
 /**
- * Whether the repository a record names is on the list, the first one when it names none. Judged by what setup resolved, not by
- * the configured names, which a rename on GitHub leaves behind.
+ * Whether the repository a record names is on the list. Judged by what setup resolved, not by the configured names, which a
+ * rename on GitHub leaves behind.
  */
 const listed = (key: unknown, resolved: ResolvedScope = {}): boolean => !resolved.repositories || !!repositoryOf(resolved.repositories, key)
 const NOT_LISTED = notListed()
@@ -87,9 +87,7 @@ export const githubKind: SourceKind<GithubConfig> = {
     const number = Number(exact?.[2] ?? /^#?(\d+)$/.exec(query.trim())?.[1])
     if (!number) return { threads: [], terms: [] }
     const named = exact ? [repositoryNamed(repositories, exact[1]!)] : trigger?.source === SOURCE ? [triggerRepository(repositories, trigger)] : repositories
-    // Without a list, as before setup, a number is looked up as the first repository's.
-    const ids = repositories.length ? named.flatMap(item => item ? [threadId(item, number)] : []) : [String(number)]
-    return { threads: ids.map(id => `${SOURCE}:${id}`), terms: [] }
+    return { threads: named.flatMap(item => item ? [`${SOURCE}:${threadId(item, number)}`] : []), terms: [] }
   },
   policy: {
     schema: z.object({
@@ -197,10 +195,9 @@ const deleted = (error: unknown): boolean => error instanceof CliError && error.
 function failed(ctx: SourceContext, round: Round, id: string, error: unknown, abandoned = false): void {
   if (deleted(error)) round.dropped.push(id)
   else if (abandoned) round.abandoned.push(id)
-  else round.failures.push(`${numbered(id)}: ${String(error)}`)
+  else round.failures.push(`${id}: ${String(error)}`)
   ctx.threads.patch(`github:${id}`, { pollError: String(error) })
 }
-const numbered = (id: string): string => id.includes('#') ? id : `#${id}`
 function included(raw: string): { headers: string; body: string } {
   const split = raw.search(/\r?\n\r?\n/)
   if (split < 0) throw new Error('GitHub returned no HTTP headers')
@@ -229,31 +226,33 @@ const REPOSITORIES_AT_ONCE = 4
 /** Polls the repository-wide streams of every repository, and forgets where those of a repository that left the list stood, so they start afresh if it returns. */
 async function pollRepositories(ctx: SourceContext, round: Round): Promise<void> {
   const { repositories } = ctx.deployment
-  const suffixes = new Set(repositories.map(item => item.key))
+  const listed = new Set(repositories.map(item => item.key))
   for (const name of ctx.state.keys(KV.github.stream)) {
-    if (!suffixes.has(/^[^:]*:[^:]*:(.+)$/.exec(name)?.[1] ?? '')) ctx.state.set(name, undefined)
+    if (!listed.has(name.slice(KV.github.stream.prefix.length).split(':')[1] ?? '')) ctx.state.set(name, undefined)
+  }
+  for (const name of ctx.state.keys(KV.github.branchCi)) {
+    if (!listed.has(name.slice(KV.github.branchCi.prefix.length))) forgetBranchCi(ctx, name)
   }
   await concurrently(repositories, REPOSITORIES_AT_ONCE, repository => pollRepository(ctx, round, repository))
+}
+/** Clears the failure baseline of a default branch no longer observed, but keeps the revision counter so later Triggers have unique IDs. */
+function forgetBranchCi(ctx: SourceContext, name: Key<BranchCi>): void {
+  const seen = ctx.state.get(name)
+  ctx.state.set(name, seen && { revision: seen.revision })
 }
 /** Polls one repository's streams (new Issues/PRs, comments, default-branch CI); each stream reads from when it was switched on, resets when switched off, and fails independently. */
 async function pollRepository(ctx: SourceContext, round: Round, repository: Repository): Promise<void> {
   const config = ctx.config<GithubConfig>(SOURCE)
   if (!config) return
-  const where = repository.key ? `${repository.name} ` : ''
   for (const stream of STREAMS) {
     if (stopped(ctx, round)) return
     if (!stream.observed(config)) { ctx.state.set(KV.github.stream(stream.id, repository.key), undefined); continue }
     try { await readStream(ctx, round, repository, stream.id, stream.path, config) }
-    catch (error) { if (!stopped(ctx, round)) round.failures.push(`${where}${stream.id}: ${String(error)}`) }
+    catch (error) { if (!stopped(ctx, round)) round.failures.push(`${repository.name} ${stream.id}: ${String(error)}`) }
   }
-  // When CI observation is turned off, clear the failure baseline but preserve the revision counter so future triggers have unique IDs.
-  if (!config.observeCi) {
-    const name = KV.github.branchCi(repository.key), seen = ctx.state.get(name)
-    ctx.state.set(name, seen && { revision: seen.revision })
-    return
-  }
+  if (!config.observeCi) { forgetBranchCi(ctx, KV.github.branchCi(repository.key)); return }
   try { await pollBranchCi(ctx, round, repository) }
-  catch (error) { if (!stopped(ctx, round)) round.failures.push(`${where}default branch CI: ${String(error)}`) }
+  catch (error) { if (!stopped(ctx, round)) round.failures.push(`${repository.name} default branch CI: ${String(error)}`) }
 }
 /**
  * Polls one repository-wide event stream (oldest first) since its cursor and steps the cursor to five seconds before the
@@ -344,10 +343,10 @@ async function pollBranchCi(ctx: SourceContext, round: Round, repository: Reposi
   let revision = previous?.revision ?? 0
   if (known && JSON.stringify(failing) !== JSON.stringify(known)) {
     revision += 1
-    const where = repository.key ? `${repository.name}@${branch}` : branch
+    const where = `${repository.name}@${branch}`
     const summary = ciSummary(snapshot, where, githubResource(repository, `commits/${sha}/checks`))
     const url = `https://github.com/${repository.name}/commit/${sha}`
-    await ctx.receive(branchCiTrigger(branch, sha, revision, summary, url, repository))
+    await ctx.receive(branchCiTrigger(repository, branch, sha, revision, summary, url))
     ctx.threads.describe(`github:${ciThreadId(repository, branch)}`, { label: `CI on ${where}`, facts: { ci: ciFact(counts) } })
   }
   ctx.state.set(name, { ...seen, failures: failing, revision, running: counts.running > 0, checkedAt: now })
@@ -369,7 +368,7 @@ export async function pollRound(ctx: SourceContext, signal?: AbortSignal): Promi
   const { count, interval } = notified.value
   if (signal?.aborted) return interval
   if (round.failures.length) throw new Error(`${round.failures.length} GitHub reads failed: ${round.failures.slice(0, 3).join('; ')}`)
-  const named = (ids: string[]) => [...new Set(ids)].sort((a, b) => a.localeCompare(b, 'en', { numeric: true })).map(numbered).join(', ')
+  const named = (ids: string[]) => [...new Set(ids)].sort((a, b) => a.localeCompare(b, 'en', { numeric: true })).join(', ')
   const dropped = (round.dropped.length ? `; deleted on GitHub: ${named(round.dropped)}` : '')
     + (round.abandoned.length ? `; dropped after their reads kept failing: ${named(round.abandoned)}` : '')
     + (round.tally.skipped ? `; ${round.tally.skipped} unreadable items skipped` : '')

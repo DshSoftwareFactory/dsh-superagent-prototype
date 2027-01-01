@@ -83,7 +83,7 @@ describe('setup', () => {
     }
     const config = (...ids: string[]) => ({ repository: 'acme/widgets', cli: 'gh', repositories: ids.map(id => ({ id })) })
     const resolve = (github: unknown, records?: RepositoryRecords) => resolveDeployment(machine(), github, answer, path, records)
-    expect((await resolve(config('acme/always-on', 'acme/widgets'))).repositories).toEqual([{ name: 'acme/widgets', key: '' }, { name: 'Acme/Always-On', key: 'acme/always-on' }])
+    expect((await resolve(config('acme/always-on', 'acme/widgets'))).repositories).toEqual([{ name: 'acme/widgets', key: 'acme/widgets' }, { name: 'Acme/Always-On', key: 'acme/always-on' }])
     await expect(resolve(config('acme/readonly'))).rejects.toEqual(setupError('github', 'repositoryReadOnly', { repository: 'acme/readonly' }))
     await expect(resolve(config('acme/old'))).rejects.toEqual(setupError('github', 'repositoryArchived'))
     await expect(resolve(config('acme/gone'))).rejects.toEqual(setupError('github', 'repositoryUnreadable', { repository: 'acme/gone' }))
@@ -95,10 +95,10 @@ describe('setup', () => {
     const { repositories } = await resolve(config('acme/always-on'), records)
     expect(repositories[1]).toMatchObject({ name: 'acme/always-on', key: 'acme/always-on', problem: { code: 'repositoryUnreadable' } })
     expect(failed).toHaveBeenCalledWith('acme/always-on', expect.objectContaining({ code: 'repositoryUnreadable' }))
-    // Another default repository does not take over the first one's numbers.
+    // Another default repository changes no key.
     answers['acme/always-on'] = '{"id":2,"name":"Acme/Always-On","push":true}'
     const swapped = await resolve({ ...config('acme/widgets'), repository: 'acme/always-on' }, records)
-    expect(swapped).toMatchObject({ repository: 'Acme/Always-On', repositories: [{ key: 'acme/always-on' }, { name: 'acme/widgets', key: '' }] })
+    expect(swapped).toMatchObject({ repository: 'Acme/Always-On', repositories: [{ key: 'acme/always-on' }, { name: 'acme/widgets', key: 'acme/widgets' }] })
   })
   it('names what setup needs and where it is set', async () => {
     const needs = (place: string, code: string, values: Record<string, unknown>, github: unknown) =>
