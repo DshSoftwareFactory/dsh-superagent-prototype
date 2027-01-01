@@ -1038,7 +1038,7 @@ describe('with several repositories', () => {
     await expect(route({ ...accept, repository: 'acme/secret' })).rejects.toThrow('not on the GitHub Source\'s list')
     const { ticket } = await route({ ...accept, repository: 'Acme/Always-On' }) as { ticket: { ticket_id: string } }
     expect(environment(ticket.ticket_id)).toMatchObject({ DSH_SUPERAGENT_GITHUB_REPOSITORY: ALWAYS_ON, DSH_SUPERAGENT_GITHUB_NUMBER: '' })
-    // The first repository has no key of its own in records; named, it still goes before the default one.
+    // A named repository goes before the default one.
     await list(ALWAYS_ON, 'acme/widgets')
     const other = feishu('8', '@bot fix widgets')
     await receive(other)
