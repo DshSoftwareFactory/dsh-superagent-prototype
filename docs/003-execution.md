@@ -133,7 +133,9 @@ The Ticket is done when none of the pull requests it opened remain open. If it o
 
 #### Several repositories
 
-With several repositories on the GitHub Source's list, a Thread, a resource and a reference name the repository: `github:owner/name#12`, `github/owner/name/pulls/12` and `owner/name#12`. These names, as records do, keep the first name a repository had here, also after GitHub renames it. The first repository an installation set up keeps the short forms, `github:12` and `github/pulls/12`, also after another becomes the default. An Executor whose Ticket works in another repository must use the full forms.
+A Thread, a resource and a reference name their repository: `github:owner/name#12`, `github/owner/name/pulls/12` and `owner/name#12`. Records keep the first name a repository had here, also after GitHub renames it. An Executor may leave the repository out, as in `github:12` or `github/pulls/12`, and then means the one its Ticket works in. The main Session may do so only while one repository is listed.
+
+No work starts in a repository the agent account cannot push to, or that is archived, as the last start found it, and a Ticket already there waits. The Deployment page names such a repository; **Check again** there looks once more.
 
 A pull request in the Ticket's own repository is a deliverable unless the Executor says otherwise, and one in any other repository is a prerequisite. This holds too for a pull request the Source finds on the Ticket's branch before the Executor reports it. A deliverable in another repository than the Issue's closes it with `Closes owner/name#<number>`.
 

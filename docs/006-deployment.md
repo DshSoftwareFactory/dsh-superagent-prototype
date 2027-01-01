@@ -336,7 +336,7 @@ An update replaces the program and its built-in texts. It never writes to the co
 
 | What | On the first start of the new version |
 | --- | --- |
-| Tickets, Threads, Decisions, the pause | Kept in `orchestrator.sqlite`. A new database schema is migrated once, at start |
+| Tickets, Threads, Decisions, the pause | Kept in `orchestrator.sqlite`. A new database schema is migrated once, at start. A database from before the GitHub Source had several repositories is refused: with dsh-superagent stopped, move `orchestrator.sqlite` and its `-wal` and `-shm` files away, and it starts a new one |
 | Running Assignments | Ended by the stop, and replaced with new ones that carry a recovery note |
 | A built-in prompt part or Source skill without an override | The new text |
 | A built-in part the team overrides | The team's text. The panel marks the part **Default updated** when its default changed |

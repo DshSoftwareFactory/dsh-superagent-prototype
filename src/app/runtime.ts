@@ -25,6 +25,7 @@ import { ticketCard } from './cards.ts'
 import { MasterAssessor } from './assessment.ts'
 import { KV, record } from '../kv.ts'
 import { ConfigStore } from './config-store.ts'
+import { refuseBareNumbers } from './migration.ts'
 import { Store } from './store.ts'
 import { evalsHealth } from './views/overview.ts'
 import { TextCache } from './cache.ts'
@@ -104,7 +105,9 @@ export class Runtime extends Service implements SourceHost {
     try {
       const config = this.config = new ConfigStore(machine.configDir, { readOnly: machine.configReadOnly })
       const report = (error: unknown) => { ctx.logger.warn('dsh-superagent: %s', String(error)) }
-      const store = opened = this.store = new Store(join(machine.stateDir, 'orchestrator.sqlite'), report, config)
+      const database = join(machine.stateDir, 'orchestrator.sqlite')
+      const store = opened = this.store = new Store(database, report, config)
+      refuseBareNumbers(store, database)
       const setup = this.setup = new Setup({ context: ctx, machine, lifetime: this.lifetime, restart,
         assertLoadable: () => { config.assertLoadable() }, slackEnabled: () => !!store.settings().sources.slack?.enabled,
         knownSlack: { get: () => store.get(KV.slack.bot), set: bot => { store.set(KV.slack.bot, bot) } },
@@ -141,7 +144,6 @@ export class Runtime extends Service implements SourceHost {
         repliedTo: trigger => repliedTo({ store, sources }, trigger),
         repository: trigger => workRepository(setup.deployment.repositories, trigger).key,
         repositoryOf: key => repositoryOf(setup.deployment.repositories, key),
-        isDefaultRepository: repository => repository.name === setup.deployment.repository,
         severalRepositories: () => setup.deployment.repositories.length > 1 })
       this.assessor = new MasterAssessor({ get engine() { return runtime.engine }, commands, get deployment() { return setup.deployment }, effects,
         settings: () => store.settings(), paused: () => this.paused(), threadContext: trigger => sources.threadContext(trigger),

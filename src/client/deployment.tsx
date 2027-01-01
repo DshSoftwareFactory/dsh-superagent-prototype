@@ -63,6 +63,7 @@ export function DeploymentPage({ setup, form, accounts: showAccounts }: { setup:
       {setup.problem && <div className="dt-row-buttons">
         <p className="dt-error" role="status"><SetupMessage problem={setup.problem} lead /></p><CheckSetupButton />
       </div>}
+      {accounts?.repositories.some(item => item.problem) && <div className="dt-row-buttons"><CheckSetupButton /></div>}
       {showAccounts && <Section title={t('deploymentDerived')} hint={t('deploymentDerivedHint')}>
         <KeyValues rows={[[t('deploymentRepository'), accounts ? <div className="dt-kv-stack">{accounts.repositories.map(({ name, problem }) => <span key={name}>{name}
             {problem && <span className="dt-error-text"> · <SetupMessage problem={problem} lead /></span>}</span>)}</div> : '—'],

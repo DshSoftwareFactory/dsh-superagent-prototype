@@ -23,7 +23,7 @@ export interface SetupHost {
   readonly knownRepositories: Pick<RepositoryRecords, 'get' | 'set'>
 }
 
-/** An empty list counts as a field that is not set, as one saved before the field existed is. */
+/** An empty list counts as a field the file leaves out. */
 const setupField = (value: unknown): unknown => Array.isArray(value) && !value.length ? '' : value ?? ''
 const setupFields = (settings: Settings) =>
   JSON.stringify(Object.entries(SETUP_FIELDS).map(([id, keys]) => keys.map(key => setupField(settings.sources[id]?.config[key]))))
@@ -63,9 +63,10 @@ export class Setup {
       return false
     }
   }
-  /** Trigger a restart to re-run setup, refusing if setup, Feishu and Slack are already healthy so running assignments are not interrupted. */
+  /** Trigger a restart to re-run setup, refusing if setup, Feishu, Slack and every repository are already healthy so running assignments are not interrupted. */
   check(): void {
-    if (this.configured() && !this.feishuProblem && !this.slackProblem) throw new UserError('setupComplete')
+    const repositories = this.resolved?.repositories.some(item => item.problem)
+    if (this.configured() && !this.feishuProblem && !this.slackProblem && !repositories) throw new UserError('setupComplete')
     this.restart()
   }
   /** Defer the restart to the next macrotask so the current HTTP or tool caller receives its response first. */

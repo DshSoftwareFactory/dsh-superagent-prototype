@@ -10,7 +10,7 @@ import type { AssessmentOutcome, Assignment, EngineForExecutor, Execution, Execu
 import type { Machine } from '../deployment.ts'
 import { originRepository, runAsWorker, verifyDirectory } from '../infra/environment.ts'
 import { sameName } from '../infra/text.ts'
-import { notListed, type Repository } from '../sources/github-repository.ts'
+import { notListed, writable, type Repository } from '../sources/github-repository.ts'
 import { allowedSender, type Settings } from '../policy.ts'
 import type { Store } from '../app/store.ts'
 import { Later, type Effects } from '../app/effects.ts'
@@ -86,9 +86,8 @@ export interface ExecutorHost {
    * @throws UserError when it left the GitHub Source's list.
    */
   repository(trigger?: Trigger): string
-  /** The repository on the GitHub Source's list with this key, which `undefined` leaves to the first one. */
+  /** The repository on the GitHub Source's list with this key. */
   repositoryOf(key: string | undefined): Repository | undefined
-  isDefaultRepository(repository: Repository): boolean
   /** Whether the GitHub Source's list has more than one repository. */
   severalRepositories(): boolean
 }
@@ -297,22 +296,23 @@ export class DshExecutor implements Executor {
   }
   /**
    * The repository a ticket works in, which bounds what its worker may change: a worker neither starts nor gets a message once
-   * it left the GitHub Source's list, whatever let the ticket go on, such as a message in the chat it came from.
-   * @throws Error while it is not on the list.
+   * it left the GitHub Source's list, or the agent cannot push to it any more, whatever let the ticket go on, such as a message
+   * in the chat it came from.
+   * @throws Error meanwhile.
    */
   private ticketRepository(ticket: Ticket): Repository {
     const repository = this.host.repositoryOf(ticket.execution?.repository)
     if (!repository) throw new Error(`${notListed(ticket.execution?.repository || 'This ticket\'s repository')}, so its worker may not go on. List it again, or stop the ticket.`)
+    if (!writable(repository)) throw new Error(`${repository.problem!.detail} Its worker may not go on: correct that, press Check again on the Deployment page and retry, or stop the ticket.`)
     return repository
   }
   /**
    * Refuses a directory that holds another repository than it should: a prepare command written for one repository checks that
    * one out for every ticket, and a worker would push to the wrong place. Checked at each launch, since a directory that
-   * exists is not prepared again. The default repository is left alone, whose clone may have a mirror as its origin.
+   * exists is not prepared again. An `origin` that is not on github.com, such as a mirror, passes.
    * @throws PrepareFailed when the directory's `origin` is another repository.
    */
   private async verifyRepository(directory: string, repository: Repository): Promise<void> {
-    if (this.host.isDefaultRepository(repository)) return
     const origin = await originRepository(directory, this.host.context.subprocess, this.host.lifetime)
     // A clone made before a rename keeps the old name, which GitHub still takes; the key holds the first name.
     if (origin && !sameName(origin, repository.name) && !sameName(origin, repository.key)) {

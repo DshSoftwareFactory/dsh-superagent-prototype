@@ -8,7 +8,7 @@ import { checkedImText } from '../infra/text.ts'
 import type { Commands } from '../infra/commands.ts'
 import type { Deployment } from '../deployment.ts'
 import { admissionContext } from '../sources/admission-context.ts'
-import { workRepository } from '../sources/github-pull.ts'
+import { requestRepository } from '../sources/github-pull.ts'
 import { readRepositoryPath } from '../sources/github-read.ts'
 import type { TriggerContext } from '../sources/kind.ts'
 import { relatedTickets } from './cards.ts'
@@ -265,7 +265,7 @@ export class MasterAssessor implements Assessor {
         body = JSON.stringify({ images: references, next_read: next, ...result.body })
       }
       else {
-        const named = read.repository ?? workRepository(this.host.deployment.repositories, trigger).name
+        const named = read.repository ?? requestRepository(this.host.deployment.repositories, trigger).name
         body = await readRepositoryPath(commands.for(named), read.path!, read.resource === 'directory' ? 'directory' : 'file')
       }
       snapshots.set(cacheKey, body)

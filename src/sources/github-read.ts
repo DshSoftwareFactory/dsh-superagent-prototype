@@ -3,7 +3,7 @@ import { z } from 'zod'
 import type { ThreadFact } from '../core/index.ts'
 import { validItems, type Commands, type Tally } from '../infra/commands.ts'
 import { CommentSchema, IssueSchema, isHumanLogin, reviewPlace, type GithubComment } from './github-trigger.ts'
-import { notListed, repositoryMeant, repositoryOf, type Repository } from './github-repository.ts'
+import { homeOf, notListed, repositoryMeant, repositoryOf, type Repository } from './github-repository.ts'
 import type { ContextMessage, ThreadContext } from './kind.ts'
 
 const CheckSchema = z.looseObject({ name: z.string(), status: z.string(), conclusion: z.string().nullable() })
@@ -45,8 +45,8 @@ export function ciFact(counts: { failed: number; running: number }): ThreadFact 
   return { label: 'CI', value: { zh: '通过', en: 'passed' } }
 }
 
-/** The resource of an Issue, PR or commit, which names its repository unless it is the first one. */
-export const githubResource = (repository: Repository, path: string): string => `github/${repository.key ? `${repository.name}/` : ''}${path}`
+/** The resource of an Issue, PR or commit. */
+export const githubResource = (repository: Repository, path: string): string => `github/${repository.name}/${path}`
 /** Reads a non-hidden file or directory listing from the repository's default branch via the GitHub API; hidden entries and `node_modules` are rejected. */
 export async function readRepositoryPath(commands: Commands, path: string, kind: 'file' | 'directory'): Promise<string> {
   const parts = path.split('/').filter(part => part && part !== '.')
@@ -101,16 +101,17 @@ function threadMessages(thread: GithubComment[], id: (comment: GithubComment) =>
 /**
  * Reads an Issue or PR, a page of its comments or reviews, a review thread, or a CI snapshot as model-facing
  * `{ id, from, at, text, reply_to?, path?, line?, url }` messages rather than raw GitHub API records.
- * @param home - the repository the reader works in: unless it is the first one, which a resource without a name means, such a
- * resource is refused, since its number would read another repository's Issue.
+ * @param home - the repository the reader works in, which a resource without a name means. Without one, as in the main Session,
+ * such a resource means the only repository on the list, and is refused when there are several.
  */
 export async function readGithub(all: Commands, resource: string, home?: Repository): Promise<unknown> {
   const named = /^github\/([^/]+\/[^/]+)\/((?:issues|pulls|commits)\/.+)$/.exec(resource)
   const path = named?.[2] ?? resource.slice('github/'.length)
-  if (!named && home?.key) throw new Error(`Name the repository: ${githubResource(home, path)} for this ticket's`)
   const { repositories } = all.deployment
-  const repository = named ? repositoryMeant(repositories, named[1]!) : repositoryOf(repositories)
-  if (!repository) throw new Error(notListed(named?.[1] ?? 'The first repository'))
+  const repository = named ? repositoryMeant(repositories, named[1]!) : homeOf(repositories, home)
+  if (!repository) {
+    throw new Error(named ? notListed(named[1]) : `Name the repository, as github/<owner>/<name>/${path}: ${repositories.map(item => item.name).join(', ')}`)
+  }
   return readRepository(all.for(repository.name), path, section => githubResource(repository, section))
 }
 async function readRepository(commands: Commands, resource: string, qualified: (path: string) => string): Promise<unknown> {

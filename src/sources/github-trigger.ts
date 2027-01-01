@@ -2,12 +2,12 @@
 import { z } from 'zod'
 import { key, type ChannelRef, type Trigger } from '../core/index.ts'
 import { escapeRegExp, sameName } from '../infra/text.ts'
-import { ciThreadId, FIRST, recorded, threadId, type Repository } from './github-repository.ts'
+import { ciThreadId, threadId, type Repository } from './github-repository.ts'
 
 export const SOURCE = 'github'
 /** GitHub reply address: issue/PR conversation, or a review thread when `url` points at a discussion comment. */
-export const githubChannel = (number: number, url?: string, repository = FIRST): ChannelRef =>
-  ({ source: SOURCE, thread: `github:${threadId(repository, number)}`, address: { ...recorded(repository), number: String(number), ...(url ? { url } : {}) } })
+export const githubChannel = (repository: Repository, number: number, url?: string): ChannelRef =>
+  ({ source: SOURCE, thread: `github:${threadId(repository, number)}`, address: { repository: repository.key, number: String(number), ...(url ? { url } : {}) } })
 export const githubPage = (repository: string, number: number, pr = false): string =>
   `https://github.com/${repository}/${pr ? 'pull' : 'issues'}/${number}`
 /** Parses a web or API URL for an Issue, PR, or review comment in `repository`; returns undefined for other URLs or repositories. */
@@ -39,7 +39,7 @@ export const IssueSchema = CommentSchema.extend({
 })
 export type GithubIssue = z.infer<typeof IssueSchema>
 type Opened = Pick<GithubIssue, 'number' | 'title' | 'body' | 'user' | 'created_at' | 'html_url'>
-export interface PullRef { number: number; isPr: boolean; url?: string; prAuthor?: string; repository?: Repository }
+export interface PullRef { repository: Repository; number: number; isPr: boolean; url?: string; prAuthor?: string }
 /**
  * True when GitHub reports the account as a regular user rather than a bot or GitHub App.
  * Review bots running under ordinary user accounts count as human here; the prompts identify which accounts are automated.
@@ -66,49 +66,46 @@ const author = (user: { login: string; id?: number; type?: string }, agent: stri
 export function commentTrigger(comment: GithubComment, ref: PullRef, kind: 'conversation' | 'inline' | 'review', agent: string): Trigger {
   const at = comment.updated_at ?? comment.submitted_at ?? comment.created_at ?? new Date().toISOString()
   const version = comment.updated_at ?? comment.submitted_at ?? ''
-  const repository = ref.repository ?? FIRST, thread = threadId(repository, ref.number)
+  const { repository } = ref, thread = threadId(repository, ref.number)
   const id = key('github-comment', comment.html_url ?? `github:${thread}`, String(comment.id), version)
   return { id, source: SOURCE, threads: [{ source: SOURCE, id: thread }], ...author(comment.user, agent), at,
     text: commentText(comment, kind),
     ...(mentions(comment.body ?? '', agent) ? { addressed: 'mention' as const } : {}),
-    channel: githubChannel(ref.number, comment.html_url ?? undefined, repository),
+    channel: githubChannel(repository, ref.number, comment.html_url ?? undefined),
     ...(comment.html_url ?? ref.url ? { url: comment.html_url ?? ref.url } : {}),
-    meta: { ...recorded(repository), number: ref.number, isPr: ref.isPr, ...(ref.prAuthor ? { prAuthor: ref.prAuthor } : {}), commentId: comment.id, kind,
+    meta: { repository: repository.key, number: ref.number, isPr: ref.isPr, ...(ref.prAuthor ? { prAuthor: ref.prAuthor } : {}), commentId: comment.id, kind,
       ...comment.path ? { path: comment.path, line: comment.line ?? comment.original_line ?? null } : {},
       ...comment.in_reply_to_id ? { inReplyTo: comment.in_reply_to_id } : {} } }
 }
-/**
- * Builds the trigger for a newly opened Issue's title and body.
- * The ID is the same as when Issue bodies were stored previously, so already-stored bodies are not ingested again.
- */
-export function issueTrigger(issue: Opened, agent: string, repository = FIRST): Trigger {
+/** Builds the trigger for a newly opened Issue's title and body. */
+export function issueTrigger(issue: Opened, agent: string, repository: Repository): Trigger {
   const body = issue.body ?? '', thread = threadId(repository, issue.number)
   return { id: key('github-issue', thread), source: SOURCE,
     threads: [{ source: SOURCE, id: thread }], ...author(issue.user, agent), at: issue.created_at,
     text: `${issue.title}\n\n${body}`,
     ...(mentions(body, agent) ? { addressed: 'mention' as const } : {}),
-    channel: githubChannel(issue.number, issue.html_url, repository), url: issue.html_url,
-    meta: { ...recorded(repository), number: issue.number, isPr: false, kind: 'issue' } }
+    channel: githubChannel(repository, issue.number, issue.html_url), url: issue.html_url,
+    meta: { repository: repository.key, number: issue.number, isPr: false, kind: 'issue' } }
 }
 /**
  * Builds the trigger for a newly opened PR's title and description.
  * PR and Issue numbers share one sequence in GitHub and never collide, so this reuses `issueTrigger`'s `github-issue` ID format.
  */
-export function pullTrigger(pull: Opened, agent: string, repository = FIRST): Trigger {
+export function pullTrigger(pull: Opened, agent: string, repository: Repository): Trigger {
   return { ...issueTrigger(pull, agent, repository),
-    meta: { ...recorded(repository), number: pull.number, isPr: true, prAuthor: pull.user.login, kind: 'pull' } }
+    meta: { repository: repository.key, number: pull.number, isPr: true, prAuthor: pull.user.login, kind: 'pull' } }
 }
 /** Builds a trigger for a default-branch CI transition; default-branch CI has no person to reply to, so it has no `channel`. */
-export function branchCiTrigger(branch: string, sha: string, revision: number, summary: string, url: string, repository = FIRST): Trigger {
+export function branchCiTrigger(repository: Repository, branch: string, sha: string, revision: number, summary: string, url: string): Trigger {
   const thread = ciThreadId(repository, branch)
   return { id: key('github-ci', `branch:${thread.slice('ci:'.length)}`, String(revision)), source: SOURCE,
     threads: [{ source: SOURCE, id: thread }], actor: { source: SOURCE, id: '' }, human: false, at: new Date().toISOString(),
-    text: summary, url, meta: { ...recorded(repository), ci: true, branch, sha, revision } }
+    text: summary, url, meta: { repository: repository.key, ci: true, branch, sha, revision } }
 }
-export function ciTrigger(pr: { number: number; html_url: string; user: { login: string }; repository?: Repository }, revision: number, summary: string): Trigger {
-  const repository = pr.repository ?? FIRST, thread = threadId(repository, pr.number)
+export function ciTrigger(pr: { number: number; html_url: string; user: { login: string }; repository: Repository }, revision: number, summary: string): Trigger {
+  const { repository } = pr, thread = threadId(repository, pr.number)
   return { id: key('github-ci', thread, String(revision)), source: SOURCE, threads: [{ source: SOURCE, id: thread }],
     actor: { source: SOURCE, id: '' }, human: false, at: new Date().toISOString(),
-    text: summary, channel: githubChannel(pr.number, undefined, repository), url: pr.html_url,
-    meta: { ...recorded(repository), number: pr.number, isPr: true, prAuthor: pr.user.login, ci: true, revision } }
+    text: summary, channel: githubChannel(repository, pr.number), url: pr.html_url,
+    meta: { repository: repository.key, number: pr.number, isPr: true, prAuthor: pr.user.login, ci: true, revision } }
 }
