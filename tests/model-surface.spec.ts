@@ -406,10 +406,10 @@ it('has a worker review its own change in fresh rounds, as many as the settings 
   expect(work).toContain('When it is 0, review the change yourself, mark the ticket\'s PR ready for review if it is a draft the agent account opened')
   expect(work).toContain('as a draft')
   // ocr's own limit, which it multiplies by the passes of its effort, then timeout end the run before the host's 30-minute
-  // limit, whose kill does not wake the worker.
-  expect(work).toContain('`timeout --foreground 29m ocr review --effort low --timeout 27 --from <base sha> --to <head sha>')
+  // limit, whose kill does not wake the worker. Asked to stop, ocr still waits for requests that place comments, so it may have to be killed.
+  expect(work).toContain('`timeout --foreground --kill-after=30s 29m ocr review --effort low --timeout 27 --from <base sha> --to <head sha>')
   // ocr's own limit exits with 1 and may blame the configuration, so the prompt says what a cut-off run looks like.
-  expect(work).toContain('A run was cut off when it exits with 124 or manifest.coverage.failed has the classification timeout or cancelled')
+  expect(work).toContain('A run was cut off when it exits with 124 or 137 or manifest.coverage.failed has the classification timeout or cancelled')
   // ocr reports a resumed run as complete without a model call when only its second pass was cut off.
   expect(work).toContain('never resume or repeat it')
   expect(work).not.toContain('--resume')

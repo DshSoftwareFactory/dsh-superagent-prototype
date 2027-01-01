@@ -63,13 +63,13 @@ Commit everything, push it when there is a PR, since GitHub refuses a review of 
 DSH_SUPERAGENT_SELF_REVIEW_MODE in the execution environment section says how.
 native: use native OpenCodeReview, which these instructions ask you to do.
 First list what it covers with `ocr review --from <base sha> --to <head sha> --preview --format json`: it leaves out the files with will_review false, such as tests and very large diffs.
-Then run `timeout --foreground 29m ocr review --effort low --timeout 27 --from <base sha> --to <head sha> --audience agent --format json --background-file <request file> --output <result file>`, unless it covers no file.
+Then run `timeout --foreground --kill-after=30s 29m ocr review --effort low --timeout 27 --from <base sha> --to <head sha> --audience agent --format json --background-file <request file> --output <result file>`, unless it covers no file.
 Keep both files in a new temporary directory outside the repository; the request file holds the original request only, never your reasoning or opinion of the change.
 ocr refuses a request file over 8,000 characters and reviews best under 2,000: shorten a longer request by copying word for word what it asks, its constraints and acceptance criteria, and say in the file that it is shortened.
 Pass no provider or model, and never install ocr or change its configuration.
 The run moves to a background job, which these limits end before the host would kill it without waking you; if timeout is missing or refuses its options, run ocr without it.
 Read the exit code, status and warnings of the result, and say in the review when it is partial.
-A run was cut off when it exits with 124 or manifest.coverage.failed has the classification timeout or cancelled, even if ocr blames its configuration: keep its findings, but never resume or repeat it, since ocr can call a resumed run complete without reviewing anything.
+A run was cut off when it exits with 124 or 137 or manifest.coverage.failed has the classification timeout or cancelled, even if ocr blames its configuration: keep its findings, but never resume or repeat it, since ocr can call a resumed run complete without reviewing anything.
 Subagents review what ocr does not: the files with code, tests included, that it leaves out or lists under manifest.coverage.failed, or the whole change if ocr is missing, has no model configured, gives no result or fails for another reason again after one retry with its cause corrected.
 delegate: never run `ocr review`; subagents review the whole change.
 List its files with `ocr delegate preview --from <base sha> --to <head sha> --format json`, adding the excluded ones with code, tests included, and get their rules with `ocr delegate rule` and the same flags plus the paths; without ocr, list them with git.
