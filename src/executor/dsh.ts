@@ -9,6 +9,7 @@ import type { AssessmentOutcome, Assignment, EngineForExecutor, Execution, Execu
   from '../core/index.ts'
 import type { Machine } from '../deployment.ts'
 import { originRepository, runAsWorker, verifyDirectory } from '../infra/environment.ts'
+import { KV } from '../kv.ts'
 import { sameName } from '../infra/text.ts'
 import { notListed, type Repository } from '../sources/github-repository.ts'
 import { allowedSender, type Settings } from '../policy.ts'
@@ -64,7 +65,7 @@ export interface ExecutorHost {
   /** Where the Executor reports what happened to Assignments and Inputs. */
   readonly engine: Pick<EngineForExecutor, 'assignmentStarted' | 'inputsDelivered' | 'inputsRead' | 'turnEnded' | 'deliveryFailed' | 'report'
     | 'assignmentInterrupted'>
-  readonly store: Pick<Store, 'tickets' | 'triggers' | 'set' | 'settings' | 'atomic' | 'afterCommit'>
+  readonly store: Pick<Store, 'tickets' | 'triggers' | 'get' | 'set' | 'settings' | 'atomic' | 'afterCommit'>
   /** Durable effect queue through which launches and input deliveries run. */
   readonly effects: Pick<Effects, 'enqueue' | 'handle'>
   /** The `worker` health entry, which reports whether background worker event handling failed. */
@@ -300,10 +301,10 @@ export class DshExecutor implements Executor {
   }
   /**
    * Prepares a directory for another repository of an open ticket's work, beside the ticket's own (`<directory>.repos/<owner>/<name>`),
-   * with the same prepare command and checks: its variables name that repository and directory. One that exists is kept as it is.
+   * with the same prepare command and checks: its variables name that repository and directory. One prepared before is kept as it is.
    * @returns the directory, or the ticket's own for its own repository.
    * @throws UserError when the ticket is unknown or has ended.
-   * @throws PrepareFailed when the command fails or checks out another repository.
+   * @throws PrepareFailed when the command fails, failed before and left the directory behind, or checks out another repository.
    */
   async checkout(ticketId: string, repository: Repository): Promise<string> {
     const ticket = this.host.store.tickets.get(ticketId)
@@ -315,7 +316,15 @@ export class DshExecutor implements Executor {
     let preparing = this.checkouts.get(directory)
     if (!preparing) {
       const prepare = async () => {
-        if (!await stat(directory).then(() => true, () => false)) await this.prepareDirectory({ ...ticket, execution: { ...execution, directory, repository: repository.key } })
+        // A prepare command that failed halfway leaves a directory behind, so that it exists does not say that it is ready.
+        const record = KV.executor.checkouts(ticket.id)
+        if (!await stat(directory).then(() => true, () => false)) {
+          await this.prepareDirectory({ ...ticket, execution: { ...execution, directory, repository: repository.key } })
+          this.host.store.set(record, [...new Set([...this.host.store.get(record) ?? [], directory])])
+        } else if (!this.host.store.get(record)?.includes(directory)) {
+          throw new PrepareFailed(`An earlier prepare command failed and left ${directory} unfinished. Finish it yourself as its output says, `
+            + 'or remove it, with its git worktree and branch if it made them, and call this again.')
+        }
         await this.verifyRepository(directory, repository)
       }
       preparing = prepare().finally(() => { this.checkouts.delete(directory) })

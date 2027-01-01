@@ -996,6 +996,32 @@ describe('with several repositories', () => {
     expect(runtime.store.tickets.get(ticket.id)).toMatchObject({ ended: { outcome: 'merged' } })
     await expect(checkout()).rejects.toThrow()
   })
+  it('does not pass a checkout whose prepare command failed for a prepared one when the worker asks again', async () => {
+    answers[ORIGIN] = ''
+    const { ticket, sessionId } = await several()
+    await runtime.idle()
+    runtime.store.saveBlock('executor', { ...runtime.store.settings(), executor: { ...runtime.store.settings().executor, prepare: 'prepare it' } })
+    const directory = `${ticket.execution!.directory}.repos/acme/widgets`
+    const checkout = () => runTool(sessionId, 'orchestrator_checkout', { repository: 'acme/widgets' })
+    const spawn = subprocess.spawn.getMockImplementation()!
+    // The command checks the repository out, then fails, such as at installing its packages.
+    subprocess.spawn.mockImplementation(spec => {
+      const handle = spawn(spec)
+      if (spec.argv[0] !== 'sh') return handle
+      mkdirSync(directory, { recursive: true }); writeFileSync(join(directory, 'half'), '')
+      return { ...handle, done: Promise.resolve({ exitCode: 1, signal: null }) } as never
+    })
+    try {
+      await expect(checkout()).rejects.toThrow('The prepare command failed')
+      await expect(checkout()).rejects.toThrow(`left ${directory} unfinished`)
+      // Kept for the worker to look at; once removed, the next request prepares it again.
+      expect(existsSync(join(directory, 'half'))).toBe(true)
+    } finally { subprocess.spawn.mockImplementation(spawn) }
+    rmSync(directory, { recursive: true })
+    expect(await checkout()).toEqual({ repository: 'acme/widgets', directory })
+    expect(await checkout()).toEqual({ repository: 'acme/widgets', directory })
+    subprocess.spawn.mockClear()
+  })
   it('places a ticket in the repository the main Session names, and refuses one off the list', async () => {
     await several()
     const trigger = feishu('7', '@bot fix always-on')
