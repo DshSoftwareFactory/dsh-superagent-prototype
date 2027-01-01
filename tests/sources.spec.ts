@@ -6,7 +6,7 @@ import { KV } from '../src/kv.ts'
 import { apply as applyFeishu, pollThreads as pollFeishuThreads } from '../src/sources/feishu.ts'
 import { runFeishu } from '../src/sources/feishu-loops.ts'
 import { UserSchema, commentTrigger, githubAddress, githubChannel, issueTrigger, type GithubComment, type GithubIssue } from '../src/sources/github-trigger.ts'
-import { claimPull, closingBody, linkOriginIssue, observePull, pullEndNotices, pullOf, ticketBranch, type Pull } from '../src/sources/github-pull.ts'
+import { claimNote, claimPull, closingBody, linkOriginIssue, observePull, pullEndNotices, pullOf, ticketBranch, type Pull } from '../src/sources/github-pull.ts'
 import { ciCounts, ciFact, ciSummary } from '../src/sources/github-read.ts'
 import { parseThreadId, referenced, withKeys } from '../src/sources/github-repository.ts'
 import { apply as applyGithub, githubKind, pollFailure, pollRound } from '../src/sources/github.ts'
@@ -465,15 +465,16 @@ describe('github source', () => {
     h.store.close()
   })
   it('appends a closing reference to the Issue unless the PR body already closes it or names it as partial', () => {
-    expect(closingBody('Fixes the margin.', 7)).toBe('Fixes the margin.\n\nCloses #7')
-    expect(closingBody(null, 7)).toBe('Closes #7')
-    expect(closingBody('  \n', 7)).toBe('Closes #7')
+    const closing = (body: string | null) => closingBody({ body, repository: WIDGETS }, { repository: WIDGETS, number: 7 })
+    expect(closing('Fixes the margin.')).toBe('Fixes the margin.\n\nCloses #7')
+    expect(closing(null)).toBe('Closes #7')
+    expect(closing('  \n')).toBe('Closes #7')
     // Mentions that GitHub does not read as closing ones still get the line.
-    expect(closingBody('Follows up on https://github.com/acme/widgets/issues/7.', 7)).toMatch(/\n\nCloses #7$/)
-    expect(closingBody('Closes #70', 7)).toMatch(/\n\nCloses #7$/)
+    expect(closing('Follows up on https://github.com/acme/widgets/issues/7.')).toMatch(/\n\nCloses #7$/)
+    expect(closing('Closes #70')).toMatch(/\n\nCloses #7$/)
     for (const body of ['Closes #7', 'fixes: #7', 'Resolved acme/widgets#7', 'Fix https://github.com/acme/widgets/issues/7',
       'Refs #7: the dark theme remains', 'Part of #7']) {
-      expect(closingBody(body, 7), body).toBeUndefined()
+      expect(closing(body), body).toBeUndefined()
     }
   })
   it('links the agent\'s PR to the Issue its ticket started on, once, and only for its own open PR', async () => {
@@ -521,6 +522,13 @@ describe('github source', () => {
       expect(api.mock.calls[0]!.at(-1)).toBe(`body=${partial}`)
     }
     for (const body of ['Part of #7', 'Fixes #70', 'Prefixes #7']) expect(await linkOriginIssue(h, { ...pr, body }), body).toBe(false)
+    // As the deliverable after all it is to close the Issue again, which only the worker can judge.
+    const partial = { ...pr, body: 'Part of #7' }
+    expect(claimPull(h, 't7', partial, 'deliverable')).toBeUndefined()
+    expect(claimNote(h, 't7', partial, 'prerequisite')).toContain('write Closes #7')
+    expect(claimNote(h, 't7', partial, 'deliverable')).toBeUndefined()
+    expect(claimNote(h, 't7', { ...pr, body: 'Closes #7' }, 'prerequisite')).toBeUndefined()
+    expect(claimPull(h, 't7', pr, 'prerequisite')).toBeUndefined()
     // The deliverable on the same branch name is still found beside it, and has its own role.
     await observePull(h, agentsPull(41, 'agent/fix-7'))
     expect(h.store.tickets.get('t7')!.follows).toEqual([{ thread: 'github:acme/widgets#40', own: true, prerequisite: true }, { thread: 'github:acme/widgets#41', own: true }])

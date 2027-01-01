@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { Engine, MemoryRepositories, UserError, followupOwners, key, readInput, runningAssignment, ticketOutcome, ticketStage,
+import { Engine, MemoryRepositories, UserError, canRetry, followupOwners, key, readInput, runningAssignment, ticketOutcome, ticketStage,
   waitsForPerson } from '../src/core/index.ts'
 import type { Assessor, Assignment, Candidate, EngineOptions, Executor, OutboundMessage, Outcome, Policy, Ticket, Trigger } from '../src/core/index.ts'
 
@@ -1452,6 +1452,38 @@ describe('prerequisites', () => {
     expect(ticket().ended).toBeUndefined()
     report('ready')
     expect(ticket().ended).toMatchObject({ outcome: 'merged' })
+  })
+  it('waits for a prerequisite of resumed work although the PR of the work before has merged', () => {
+    const { h, ticketId, ticket, close, report } = waiting()
+    h.engine.bindThread(ticketId, deliverable, true)
+    report('ready'); close(deliverable)
+    expect(ticket().ended).toMatchObject({ outcome: 'merged' })
+    h.tick(1); h.engine.receive(trigger('5')); h.settle(); h.read(ticketId)
+    h.engine.bindThread(ticketId, prerequisite, true, true)
+    report('ready')
+    expect(ticket().ended).toBeUndefined()
+    close(prerequisite)
+    expect(h.delivered).toContainEqual([ticketId, closes(ticket())[0]!.id])
+    h.read(ticketId); report('ready')
+    expect(ticket().ended).toMatchObject({ outcome: 'merged' })
+  })
+  it('leaves a launch that failed before the close was read to a retry, and goes on by itself at a later close', () => {
+    const { h, ticketId, ticket, close, report } = waiting()
+    h.engine.bindThread(ticketId, prerequisite, true, true)
+    h.engine.bindThread(ticketId, { source: 'gh', id: 'dep#16' }, true, true)
+    report('progress'); close(prerequisite)
+    h.engine.assignmentInterrupted(ticketId, runningAssignment(ticket())!.id)
+    const launchFails = () => { h.tick(1); h.engine.report(ticketId, { state: 'failed', summary: 'The prepare command failed' }) }
+    launchFails()
+    expect(ticket().undelivered).toContain(closes(ticket())[0]!.id)
+    expect(ticketStage(ticket())).toEqual({ stage: 'person', action: 'failed' })
+    expect(canRetry(ticket())).toBe(true)
+    h.tick(1); h.engine.threadClosed({ source: 'gh', id: 'dep#16' }, 'merged', '2026-09-23T00:00:40Z')
+    expect(waitsForPerson(ticket())).toBe(false)
+    launchFails()
+    expect(canRetry(ticket())).toBe(true)
+    h.engine.retryTicket(ticketId); h.settle()
+    for (const input of closes(ticket())) expect(h.delivered).toContainEqual([ticketId, input.id])
   })
   it('does not wait forever for a close an earlier end of the ticket dropped', () => {
     const { h, ticketId, ticket, close, report } = waiting()

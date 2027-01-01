@@ -109,6 +109,23 @@ export function claimPull(ctx: SourceContext, ticketId: string, pr: Pull, role?:
   return undefined
 }
 /**
+ * What a worker should know about the open PR it just reported (see `claimPull`), which the report does not refuse: that only
+ * the end of a prerequisite by its own account reaches it, as its branch is not the ticket's, or that a deliverable which was
+ * a prerequisite before (`was`) still leaves the Issue the ticket started on open.
+ */
+export function claimNote(ctx: SourceContext, ticketId: string, pr: Pull, was?: PullRole): string | undefined {
+  const ticket = ctx.tickets.get(ticketId)
+  const follow = ticket?.follows?.find(item => item.thread === `${SOURCE}:${pullId(pr)}`)
+  if (!ticket || !follow || pr.state !== 'open') return undefined
+  if (waitsOnly(follow)) {
+    return agentPull(pr, ctx.deployment) && !ticketBranch(ticket, pr.head.ref) ? 'Only the end of this PR reaches you, not its reviews or CI, since its branch is not this ticket\'s. '
+      + `If you opened it for this ticket, open it again from a branch whose last path segment is ${ticket.execution?.name}, such as prep/${ticket.execution?.name}, and report that one` : undefined
+  }
+  const issue = originIssue(ctx, ticket)
+  return was === 'prerequisite' && !follow.prerequisite && issue && leavesOpen(pr, issue)
+    ? `Its description refers to ${issueName(issue, pr.repository)} without closing it: if its merge completes that Issue, write Closes ${issueName(issue, pr.repository)} there instead` : undefined
+}
+/**
  * Reconciles a polled PR's open/merged/closed state and auto-merge fact with any bound or branch-matching ticket.
  * An open agent PR auto-binds to the single open ticket on its branch unless that ticket already has another open PR as its
  * deliverable (which only the Executor's report changes); one in another repository than the ticket's is a prerequisite beside it.
@@ -134,28 +151,31 @@ export function originIssue(ctx: Pick<SourceContext, 'triggers' | 'deployment'>,
   const trigger = ctx.triggers.get(ticket.origin.triggerId)
   return trigger?.source === SOURCE && trigger.meta.isPr === false ? locate(ctx.deployment.repositories, trigger.threads[0]?.id ?? '') : undefined
 }
-/** How a PR's body names an Issue: `#n` in the Issue's own repository, `owner/name#n` (`repository`) in any other, or its URL. */
-function issueReference(issue: number, repository?: string): string {
-  const name = repository ? escapeRegExp(repository) : '[\\w.-]+/[\\w.-]+'
-  return `(?:(?:${name})${repository ? '' : '?'}#${issue}(?!\\d)|https://github\\.com/${name}/issues/${issue}(?!\\d))`
+type IssueRef = Pick<Located, 'repository' | 'number'>
+/** The Issue as written in a PR of `repository`: `#n` in the Issue's own one, `owner/name#n` in any other. */
+const issueName = ({ repository: { key, name }, number }: IssueRef, repository: Repository): string => `${key === repository.key ? '' : name}#${number}`
+/** Matches the Issue as a PR's body in `repository` may name it: as `issueName` does, by `owner/name#n`, or by its URL. */
+function issueReference({ repository: { key, name }, number }: IssueRef, repository: Repository): string {
+  const named = key === repository.key ? '[\\w.-]+/[\\w.-]+' : escapeRegExp(name)
+  return `(?:(?:${named})${key === repository.key ? '?' : ''}#${number}(?!\\d)|https://github\\.com/${named}/issues/${number}(?!\\d))`
 }
+const CLOSING = '\\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\\b\\s*:?\\s*'
+const closes = (body: string, issue: IssueRef, repository: Repository): boolean => new RegExp(CLOSING + issueReference(issue, repository), 'i').test(body)
+/** Whether a PR's body says with `Refs #n` or `Part of #n`, and no closing keyword, that it resolves the Issue only in part. */
+const leavesOpen = ({ body, repository }: Pick<Pull, 'body' | 'repository'>, issue: IssueRef): boolean => !closes(body ?? '', issue, repository)
+  && new RegExp(`\\b(?:refs?|part of)\\b\\s*:?\\s*${issueReference(issue, repository)}`, 'i').test(body ?? '')
 /**
- * The PR body with a `Closes #<issue>` line appended, so merging the PR into the default branch closes the Issue; undefined
- * when the body already names the Issue with a GitHub closing keyword (by `#n`, `owner/name#n` or Issue URL), or opts out
- * with `Refs #n` / `Part of #n` because the PR resolves the Issue only in part.
- * @param repository - the Issue's repository when the PR is in another one, where `#n` would name something else.
+ * The PR's body with a line appended that closes the Issue, so merging the PR into the default branch does; undefined
+ * when the body already names the Issue with a GitHub closing keyword (see `issueReference`), or opts out (see `leavesOpen`).
  */
-export function closingBody(body: string | null | undefined, issue: number, repository?: string): string | undefined {
-  const ref = issueReference(issue, repository)
-  const text = body ?? ''
-  if (new RegExp(`\\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\\b\\s*:?\\s*${ref}`, 'i').test(text)) return undefined
-  if (new RegExp(`\\b(?:refs?|part of)\\b\\s*:?\\s*${ref}`, 'i').test(text)) return undefined
-  return `${text.trimEnd()}${text.trim() ? '\n\n' : ''}Closes ${repository ?? ''}#${issue}`
+export function closingBody(pr: Pick<Pull, 'body' | 'repository'>, issue: IssueRef): string | undefined {
+  const text = pr.body ?? ''
+  if (closes(text, issue, pr.repository) || leavesOpen(pr, issue)) return undefined
+  return `${text.trimEnd()}${text.trim() ? '\n\n' : ''}Closes ${issueName(issue, pr.repository)}`
 }
 /** A prerequisite's body whose closing references to the Issue, anywhere in it, became `Part of`; undefined without one. */
-function partialBody(body: string | null | undefined, issue: number, repository?: string): string | undefined {
-  const closing = new RegExp(`\\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\\b\\s*:?\\s*(${issueReference(issue, repository)})`, 'gi')
-  const text = body ?? '', partial = text.replace(closing, 'Part of $1')
+function partialBody({ body, repository }: Pull, issue: IssueRef): string | undefined {
+  const text = body ?? '', partial = text.replace(new RegExp(`${CLOSING}(${issueReference(issue, repository)})`, 'gi'), 'Part of $1')
   return partial === text ? undefined : partial
 }
 /**
@@ -172,8 +192,7 @@ export async function linkOriginIssue(ctx: SourceContext, pr: Pull, signal?: Abo
   const issue = ticket && originIssue(ctx, ticket)
   if (!issue) return false
   const { repository } = pr
-  const write = own(ticket)!.prerequisite ? partialBody : closingBody
-  const body = write(pr.body, issue.number, issue.repository.key === repository.key ? undefined : issue.repository.name)
+  const body = (own(ticket)!.prerequisite ? partialBody : closingBody)(pr, issue)
   if (body === undefined) return false
   await ctx.commands.for(repository.name).withSignal(signal).api(z.unknown(), `pulls/${pr.number}`, '--method', 'PATCH', '-f', `body=${body}`)
   return true
