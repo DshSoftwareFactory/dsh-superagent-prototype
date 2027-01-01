@@ -27,7 +27,7 @@ afterEach(() => {
 
 function baseSettings(overrides: Record<string, unknown> = {}) {
   const { paused: _paused, ...settings } = SettingsSchema.parse({
-    sources: { github: { enabled: true, config: githubKind.schema.parse({ repository: 'acme/widgets', cli: '/usr/local/bin/gh' }) } },
+    sources: { github: { enabled: true, config: githubKind.schema.parse({ repositories: ['acme/widgets'], cli: '/usr/local/bin/gh' }) } },
     ...overrides,
   })
   return settings
@@ -452,7 +452,7 @@ describe('symlinked config files', () => {
     return { dir, repo }
   }
   const SettingsSchemaWithFeishu = () => baseSettings({ sources: {
-    github: { enabled: true, config: githubKind.schema.parse({ repository: 'acme/widgets', cli: 'gh' }) }, feishu: { enabled: true, config: { cli: 'lark-bot' } } } })
+    github: { enabled: true, config: githubKind.schema.parse({ repositories: ['acme/widgets'], cli: 'gh' }) }, feishu: { enabled: true, config: { cli: 'lark-bot' } } } })
   const prompts = { ...defaultPrompts(), scope: 'Linked.', skills: { release: 'Release.' }, overrides: { 'runtime/work': { text: 'Work.', base: 'b' } } }
   it('loads linked sources, skills and overrides, and refuses to start on a link to nothing', () => {
     const { dir, repo } = linked(prompts)

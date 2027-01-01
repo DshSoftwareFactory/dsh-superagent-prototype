@@ -55,17 +55,23 @@ export class Tickets extends EnginePart {
     this.emit('ticket.created', { ticketId: id, decisionId, strength: mandate.strength })
   }
   /**
-   * Subscribes an open ticket to `thread` and records it in `ticket.follows` (`own` when opened by the ticket).
+   * Subscribes an open ticket to `thread` and records it in `ticket.follows` (`own` when opened by the ticket, and
+   * `prerequisite` when closing it should wake the worker for follow-up work instead of ending the ticket).
    * @throws UserError when the ticket is unknown or has ended.
    */
-  bind(ticketId: string, thread: ThreadRef, own: boolean): Ticket {
+  bind(ticketId: string, thread: ThreadRef, own: boolean, options?: { prerequisite?: boolean }): Ticket {
     if (!liveTicket(this.require(ticketId))) throw new UserError('ticketEnded')
     this.subscribe(ticketId, thread)
     const ticket = this.require(ticketId)
     const followed = threadKey(thread)
     const follow = ticket.follows?.find(item => item.thread === followed)
-    // Re-binding a thread reopens it if previously closed; `own` remains true once set.
-    if (follow) { follow.own ||= own; delete follow.closed } else ticket.follows = [...ticket.follows ?? [], { thread: followed, own }]
+    // Re-binding a thread reopens it if previously closed; `own` remains true once set, and explicit `prerequisite` updates its role.
+    if (follow) {
+      follow.own ||= own
+      if (options?.prerequisite === true) follow.prerequisite = true
+      else if (options?.prerequisite === false) delete follow.prerequisite
+      delete follow.closed
+    } else ticket.follows = [...ticket.follows ?? [], { thread: followed, own, ...options?.prerequisite ? { prerequisite: true as const } : {} }]
     ticket.updatedAt = this.now()
     this.repo.tickets.save(ticket)
     return ticket
@@ -89,13 +95,14 @@ export class Tickets extends EnginePart {
     }
   }
   /**
-   * How a ticket that follows Threads is done with them: once no Thread it opened (`own`) is still open, or, when it opened none,
-   * once every one it follows closed. It ends as the latest close among those Threads did; undefined while it is not done.
+   * How a ticket that follows Threads is done with them: once no deliverable Thread it opened (`own`) is still open, or,
+   * when it opened none, once every deliverable one it follows closed. Prerequisite Threads do not end the ticket on their
+   * own. It ends as the latest close among those deliverable Threads did; undefined while it is not done.
    */
   followsDone(ticket: Ticket): Follow['closed'] {
-    const follows = ticket.follows ?? []
-    const own = follows.filter(item => item.own)
-    const counted = own.length ? own : follows
+    const deliverables = (ticket.follows ?? []).filter(item => !item.prerequisite)
+    const own = deliverables.filter(item => item.own)
+    const counted = own.length ? own : deliverables
     if (!counted.length || counted.some(item => !item.closed)) return undefined
     return counted.map(item => item.closed!).sort((a, b) => a.at.localeCompare(b.at)).at(-1)
   }

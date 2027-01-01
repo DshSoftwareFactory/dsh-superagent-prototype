@@ -1,7 +1,7 @@
 /** Read-only GitHub repository, conversation, and CI check inspection for assessments and workers. */
 import { z } from 'zod'
 import type { ThreadFact } from '../core/index.ts'
-import { validItems, type Commands, type Tally } from '../infra/commands.ts'
+import { validItems, type Commands, type RepoCommands, type Tally } from '../infra/commands.ts'
 import { CommentSchema, IssueSchema, isHumanLogin, reviewPlace, type GithubComment } from './github-trigger.ts'
 import type { ContextMessage, ThreadContext } from './kind.ts'
 
@@ -44,8 +44,8 @@ export function ciFact(counts: { failed: number; running: number }): ThreadFact 
   return { label: 'CI', value: { zh: '通过', en: 'passed' } }
 }
 
-/** Reads a non-hidden file or directory listing from the repository's default branch via the GitHub API; hidden entries and `node_modules` are rejected. */
-export async function readRepositoryPath(commands: Commands, path: string, kind: 'file' | 'directory'): Promise<string> {
+/** Reads a non-hidden file or directory listing from a repository's default branch via the GitHub API; hidden entries and `node_modules` are rejected. */
+export async function readRepositoryPath(commands: RepoCommands, path: string, kind: 'file' | 'directory'): Promise<string> {
   const parts = path.split('/').filter(part => part && part !== '.')
   if (parts.some(part => part === '..' || part.startsWith('.') || part === 'node_modules')) throw new Error('Only non-hidden repository source paths are available')
   const resource = `contents/${parts.map(encodeURIComponent).join('/')}`
@@ -57,7 +57,7 @@ export async function readRepositoryPath(commands: Commands, path: string, kind:
 }
 
 /** Reads check runs and commit statuses for a commit without emitting a trigger. */
-export async function pullChecks(commands: Commands, head: string, tally?: Tally): Promise<CiSnapshot> {
+export async function pullChecks(commands: RepoCommands, head: string, tally?: Tally): Promise<CiSnapshot> {
   const page = z.looseObject({ check_runs: z.array(z.unknown()) })
   const pages = await commands.api(z.array(page), `commits/${head}/check-runs?per_page=100`, '--paginate', '--slurp')
   const runs = validItems(CheckSchema, pages.flatMap(page => page.check_runs), tally)
@@ -82,7 +82,7 @@ const DescriptionSchema = IssueSchema.extend({
   labels: z.array(z.looseObject({ name: z.string() })).nullish(), draft: z.boolean().nullish(), merged: z.boolean().nullish(),
   head: z.looseObject({ ref: z.string() }).nullish(), base: z.looseObject({ ref: z.string() }).nullish(),
 })
-async function reviewThread(commands: Commands, number: number, comment: number, tally?: Tally): Promise<GithubComment[]> {
+async function reviewThread(commands: RepoCommands, number: number, comment: number, tally?: Tally): Promise<GithubComment[]> {
   const comments = await commands.pages(CommentSchema, `pulls/${number}/comments?per_page=100`, tally)
   const root = comments.find(item => item.id === comment)?.in_reply_to_id ?? comment
   return comments.filter(item => item.id === root || item.in_reply_to_id === root)
@@ -95,18 +95,33 @@ function threadMessages(thread: GithubComment[], id: (comment: GithubComment) =>
     : { ...githubMessage(item, item.body ?? '', id(item)), ...first ? { reply_to: id(first) } : {} })
 }
 
+const GITHUB_RESOURCE_USAGE = 'Use github/<owner>/<repo>/issues/<number>, github/<owner>/<repo>/pulls/<number>, or append /comments/<page>, /reviews/<page>, /thread/<comment-id> or /checks; or github/<owner>/<repo>/commits/<sha>/checks'
+
 /**
  * Reads an Issue or PR, a page of its comments or reviews, a review thread, or a CI snapshot as model-facing
  * `{ id, from, at, text, reply_to?, path?, line?, url }` messages rather than raw GitHub API records.
+ * Accepts `github/<owner>/<repo>/...`, or unqualified `github/...` when `defaultRepository` (or a single configured repository) resolves the target unambiguously.
  */
-export async function readGithub(commands: Commands, resource: string): Promise<unknown> {
-  // A commit's CI, such as the default branch's, which no PR names.
-  const commit = /^github\/commits\/([0-9a-f]{7,40})\/checks$/.exec(resource)
-  if (commit) return pullChecks(commands, commit[1]!)
-  const match = /^github\/(issues|pulls)\/([1-9]\d*)(?:\/(comments|reviews|checks|thread)(?:\/([1-9]\d*))?)?$/.exec(resource)
-  if (!match) {
-    throw new Error('Use github/issues/<number>, github/pulls/<number>, or append /comments/<page>, /reviews/<page>, /thread/<comment-id> or /checks; or github/commits/<sha>/checks')
+export async function readGithub(commands: Commands, resource: string, defaultRepository?: string): Promise<unknown> {
+  const qualified = /^github\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/(commits\/.+|(?:issues|pulls)\/.+)$/.exec(resource)
+  const fallback = defaultRepository ?? (commands.repositories.length === 1 ? commands.repositories[0] : undefined)
+  let repository: string
+  let target: string
+  if (qualified) {
+    repository = qualified[1]!
+    target = qualified[2]!
+  } else if (resource.startsWith('github/') && fallback) {
+    repository = fallback
+    target = resource.slice('github/'.length)
+  } else {
+    throw new Error(GITHUB_RESOURCE_USAGE)
   }
+  const repoCommands = commands.forRepository(repository)
+  // A commit's CI, such as the default branch's, which no PR names.
+  const commit = /^commits\/([0-9a-f]{7,40})\/checks$/.exec(target)
+  if (commit) return pullChecks(repoCommands, commit[1]!)
+  const match = /^(issues|pulls)\/([1-9]\d*)(?:\/(comments|reviews|checks|thread)(?:\/([1-9]\d*))?)?$/.exec(target)
+  if (!match) throw new Error(GITHUB_RESOURCE_USAGE)
   const [, kind, number, section, page = '1'] = match
   if (kind === 'issues' && (section === 'reviews' || section === 'checks' || section === 'thread')) {
     throw new Error('Reviews, review threads and checks require a pull request')
@@ -114,33 +129,33 @@ export async function readGithub(commands: Commands, resource: string): Promise<
   const path = `${kind}/${number}`
   if (section === 'checks') {
     if (match[4]) throw new Error('Checks do not take a page number')
-    const pr = await commands.api(z.looseObject({ head: z.looseObject({ sha: z.string() }) }), path)
-    return pullChecks(commands, pr.head.sha)
+    const pr = await repoCommands.api(z.looseObject({ head: z.looseObject({ sha: z.string() }) }), path)
+    return pullChecks(repoCommands, pr.head.sha)
   }
   if (section === 'thread') {
-    if (!match[4]) throw new Error('Name the review thread by one of its comments: github/pulls/<number>/thread/<comment-id>')
-    const thread = await reviewThread(commands, Number(number), Number(match[4]))
+    if (!match[4]) throw new Error('Name the review thread by one of its comments: github/<owner>/<repo>/pulls/<number>/thread/<comment-id>')
+    const thread = await reviewThread(repoCommands, Number(number), Number(match[4]))
     if (!thread.length) throw new Error('No review comment of this PR has that id')
     return { messages: threadMessages(thread, item => String(item.id)) }
   }
   if (!section) {
-    const item = await commands.api(DescriptionSchema, path)
+    const item = await repoCommands.api(DescriptionSchema, path)
     const branches = item.head && item.base ? { head: item.head.ref, base: item.base.ref } : {}
     const labels = item.labels?.length ? { labels: item.labels.map(label => label.name) } : {}
-    return { number: item.number, title: item.title, state: item.state, ...item.merged ? { merged: true } : {},
+    return { repository: repoCommands.repository, number: item.number, title: item.title, state: item.state, ...item.merged ? { merged: true } : {},
       ...item.draft ? { draft: true } : {}, ...branches, ...labels, ...githubMessage(item, item.body ?? '', String(item.number)) }
   }
-  const listed = await commands.api(z.array(z.unknown()), `${path}/${section}?per_page=20&page=${page}`)
+  const listed = await repoCommands.api(z.array(z.unknown()), `${path}/${section}?per_page=20&page=${page}`)
   const tally = { skipped: 0 }
   const items = validItems(CommentSchema, listed, tally)
   const messages = items.map(item => section === 'reviews'
     ? githubMessage({ ...item, created_at: item.submitted_at ?? item.created_at }, reviewText(item), String(item.id))
     : { ...githubMessage(item, item.body ?? '', String(item.id)), ...item.in_reply_to_id ? { reply_to: String(item.in_reply_to_id) } : {} })
   return { messages, ...tally.skipped ? { skipped: tally.skipped } : {},
-    ...listed.length === 20 ? { next_resource: `github/${kind}/${number}/${section}/${Number(page) + 1}` } : {} }
+    ...listed.length === 20 ? { next_resource: `github/${repoCommands.repository}/${kind}/${number}/${section}/${Number(page) + 1}` } : {} }
 }
 /** Reads one page of an Issue or PR conversation (with the Issue/PR description first on page 1), using comment URLs as message IDs. */
-async function conversationPage(commands: Commands, number: number, page: number) {
+async function conversationPage(commands: RepoCommands, number: number, page: number) {
   const messages: ContextMessage[] = []
   if (page === 1) {
     const issue = await commands.api(IssueSchema, `issues/${number}`)
@@ -164,14 +179,18 @@ export const githubThreadContext: ThreadContext<unknown> = {
       const message = { id: trigger.url ?? trigger.id, from: 'CI', at: trigger.at, text: trigger.text, bot: true as const }
       return { messages: [message], body: { status: 'branch_ci', messages: [message] }, status: 'branch_ci' }
     }
+    const repository = typeof trigger.meta.repository === 'string' ? trigger.meta.repository
+      : commands.repositories.length === 1 ? commands.repositories[0] : undefined
+    if (!repository) throw new Error('GitHub trigger has no repository')
+    const repoCommands = commands.forRepository(repository)
     const number = Number(trigger.meta.number)
     if (trigger.meta.kind === 'inline' && typeof trigger.meta.commentId === 'number') {
-      const thread = await reviewThread(commands, number, trigger.meta.commentId)
+      const thread = await reviewThread(repoCommands, number, trigger.meta.commentId)
       const messages = threadMessages(thread, item => item.html_url ?? String(item.id))
       const read = part === 'thread' ? messages : messages.slice(0, 1)
       return { messages: read, body: { status: 'review_thread', messages: read }, status: 'review_thread' }
     }
-    const body = await conversationPage(commands, number, Number(cursor ?? '1'))
+    const body = await conversationPage(repoCommands, number, Number(cursor ?? '1'))
     return { messages: body.messages, next: body.next_resource ?? undefined, body }
   },
 }

@@ -191,6 +191,37 @@ function RowsField({ field, value, saved, onChange, labels, refreshLabels }: {
     </li>)}</ul>}
   </div>
 }
+function ListField({ field, value, onChange }: {
+  field: Extract<FieldSpec, { type: 'list' }>; value: unknown; onChange: (next: unknown) => void
+}) {
+  const { t } = usePanel()
+  const [opened, setOpen] = useState(false)
+  const readOnly = useContext(SettingsContext)?.settings.config.readOnly ?? false
+  const open = opened || readOnly
+  const label = localized(t, field.label), hint = localized(t, field.hint), placeholder = localized(t, field.placeholder) || label
+  const items = Array.isArray(value) ? value.map(item => String(item ?? '')) : []
+  const set = (index: number, next: string) => onChange(items.map((item, position) => position === index ? next : item))
+  return <div className="dt-field">
+    <div className="dt-subhead">
+      <span className="dt-field-head">{label}{hint && <InfoTip text={hint} />}<span className="dt-count">{items.length || ''}</span></span>
+      <span className="dt-subhead-actions">
+        <Button variant="ghost" size="sm" icon={<Icon name="plus" />} onClick={() => { setOpen(true); onChange([...items, '']) }}>{t('addRow')}</Button>
+      </span>
+    </div>
+    {items.length > ROWS_SHOWN && !readOnly && <button type="button" className="dt-textlink dt-rows-summary" aria-expanded={open}
+      onClick={() => setOpen(!open)}>
+      {open ? t('collapse') : items.filter(Boolean).join(t('listSeparator'))}
+    </button>}
+    {(items.length <= ROWS_SHOWN || open) && <ul className="dt-rows" style={{ ['--dt-columns' as string]: 1 }}>
+      {items.map((item, index) => <li key={index} className="dt-rows-item">
+        <Input className="dt-mono" aria-label={label} placeholder={placeholder} required pattern={field.pattern} spellCheck={false}
+          value={item} onChange={event => set(index, event.target.value)} />
+        <Button variant="ghost" size="sm" icon={<Icon name="trash" />} aria-label={t('removeRow', { name: item || label })}
+          onClick={() => onChange(items.filter((_, position) => position !== index))} />
+      </li>)}
+    </ul>}
+  </div>
+}
 export function SourceField({ field, value, saved, fact, onChange, labels, refreshLabels }: {
   field: FieldSpec; value: unknown; saved: unknown; fact: Localized | string | undefined; onChange: (next: unknown) => void
   labels: Record<string, string>
@@ -226,6 +257,7 @@ export function SourceField({ field, value, saved, fact, onChange, labels, refre
           onClick={() => navigate(settingsRoute(field.settings!))}>{t(`openSettingsOf.${field.settings}`)}</button>
       </small>}
     </div>
+    case 'list': return <ListField field={field} value={value} onChange={onChange} />
     case 'rows': return <RowsField field={field} value={value} saved={saved} onChange={onChange} labels={labels}
       refreshLabels={refreshLabels} />
   }

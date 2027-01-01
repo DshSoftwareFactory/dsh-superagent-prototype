@@ -64,7 +64,7 @@ export function DeploymentPage({ setup, form, accounts: showAccounts }: { setup:
         <p className="dt-error" role="status"><SetupMessage problem={setup.problem} lead /></p><CheckSetupButton />
       </div>}
       {showAccounts && <Section title={t('deploymentDerived')} hint={t('deploymentDerivedHint')}>
-        <KeyValues rows={[[t('deploymentRepository'), accounts?.repository ?? '—'],
+        <KeyValues rows={[[t('deploymentRepository'), accounts?.repositories.length ? accounts.repositories.join(', ') : '—'],
           [t('deploymentAgent'), accounts ? `@${accounts.agent}` : '—'], [t('deploymentFeishu'), feishu],
           [t('deploymentSlack'), slack]]} />
         <Hint>{t('deploymentAccountsWhere')}</Hint>

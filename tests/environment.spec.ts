@@ -159,6 +159,13 @@ describe('ticket directory check', () => {
     await git('-C', 'repo', 'config', 'http.https://github.com/.extraheader', 'AUTHORIZATION: basic x')
     await expect(check('repo')).rejects.toThrow('sets http.https://github.com/.extraheader')
   })
+  it('checks immediate child repositories in a multi-repo ticket directory for disallowed credentials', async () => {
+    await git('init', '-q', 'ticket/widgets')
+    await git('init', '-q', 'ticket/dep')
+    await expect(check('ticket')).resolves.toBeUndefined()
+    await git('-C', 'ticket/dep', 'config', 'credential.helper', 'store')
+    await expect(check('ticket')).rejects.toThrow('sets credential.helper')
+  })
   it('fails when git cannot read the repository\'s configuration, instead of passing it', async () => {
     await git('init', '-q', 'repo')
     writeFileSync(join(dir, 'repo', '.git', 'config'), '[core\n')

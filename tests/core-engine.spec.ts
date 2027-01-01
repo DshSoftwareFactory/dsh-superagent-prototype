@@ -820,6 +820,29 @@ describe('worker reports', () => {
     expect(outcome('failed', false)).toMatchObject({ attention: { question: 'Merge it?' } })
     expect(outcome('failed', false)).not.toHaveProperty('ended')
   })
+  it('keeps a ticket open when a prerequisite dependency thread closes, and ends it once its deliverable thread closes', () => {
+    const h = harness()
+    const ticketId = accepted(h).ticketId!
+    h.engine.bindThread(ticketId, { source: 'gh', id: 'dep:5' }, true, { prerequisite: true })
+    h.engine.threadClosed({ source: 'gh', id: 'dep:5' }, 'merged', '2026-09-22T00:00:00Z')
+    // Closing a prerequisite thread records the close without ending the ticket.
+    expect(h.repo.tickets.get(ticketId)).not.toHaveProperty('ended')
+    expect(h.repo.tickets.get(ticketId)!.follows).toEqual([{ thread: 'gh:dep:5', own: true, prerequisite: true,
+      closed: { at: '2026-09-22T00:00:00.000Z', outcome: 'merged' } }])
+    // A ready report with only prerequisite follows ends the ticket as completed once work finishes.
+    h.engine.bindThread(ticketId, { source: 'gh', id: 'app:12' }, true)
+    h.engine.report(ticketId, { state: 'ready', summary: 'downstream PR ready' })
+    expect(h.repo.tickets.get(ticketId)).not.toHaveProperty('ended')
+    h.engine.threadClosed({ source: 'gh', id: 'app:12' }, 'merged', '2026-09-24T01:00:00Z')
+    expect(h.repo.tickets.get(ticketId)).toMatchObject({ ended: { outcome: 'merged', at: '2026-09-24T01:00:00.000Z' } })
+    // Promoting a prerequisite follow to deliverable clears the prerequisite flag.
+    const second = accepted(h, '20', 't20').ticketId!
+    h.engine.bindThread(second, { source: 'gh', id: 'dep:6' }, true, { prerequisite: true })
+    h.engine.bindThread(second, { source: 'gh', id: 'dep:6' }, true, { prerequisite: false })
+    expect(h.repo.tickets.get(second)!.follows).toEqual([{ thread: 'gh:dep:6', own: true }])
+    h.engine.threadClosed({ source: 'gh', id: 'dep:6' }, 'merged', '2026-09-24T02:00:00Z')
+    expect(h.repo.tickets.get(second)).toMatchObject({ ended: { outcome: 'merged' } })
+  })
   it('refuses a question with a result or an answer, and questions or answers that name no person\'s message of the ticket', () => {
     const h = harness()
     const ticketId = accepted(h).ticketId!

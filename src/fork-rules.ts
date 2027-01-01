@@ -11,7 +11,7 @@ export const PR_REVIEW_RULE: Rule = {
   name: 'PR review',
   enabled: true,
   instruction: [
-    'A pull request newly opened in the repository by a person on the allowed list: review it.',
+    'A pull request newly opened in a watched repository by a person on the allowed list: review it.',
     'For this rule, opening the PR is the requested work and its diff is the specified target, so no design decision is open;',
     'a review changes nothing in the repository, so it fits the ticket scope whatever the PR\'s size.',
     'Skip draft PRs and PRs whose description asks for no review.',

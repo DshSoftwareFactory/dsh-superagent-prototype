@@ -81,6 +81,7 @@ export type SeedFile = z.infer<typeof SeedFileSchema>
 
 /** Declarative environment variables that customize a freshly seeded database. */
 export const SEED_ENV_KEYS = [
+  'DSH_SUPERAGENT_GITHUB_REPOSITORIES',
   'DSH_SUPERAGENT_GITHUB_REPOSITORY',
   'DSH_SUPERAGENT_GITHUB_CLI',
   'DSH_SUPERAGENT_GITHUB_ENABLED',
@@ -107,15 +108,17 @@ export const SEED_ENV_KEYS = [
 ] as const
 /** The seed variables that also apply beside a config folder that exists already: the checkout and the pause, which are not in it. */
 const KEPT_CONFIG_ENV_KEYS: ReadonlySet<string> = new Set([
-  'DSH_SUPERAGENT_GITHUB_REPOSITORY', 'DSH_SUPERAGENT_REPO_DIR', 'DSH_SUPERAGENT_AUTO_CLONE', 'DSH_SUPERAGENT_PAUSED',
+  'DSH_SUPERAGENT_GITHUB_REPOSITORIES', 'DSH_SUPERAGENT_GITHUB_REPOSITORY', 'DSH_SUPERAGENT_REPO_DIR', 'DSH_SUPERAGENT_AUTO_CLONE', 'DSH_SUPERAGENT_PAUSED',
 ])
 
 export interface SeedPlan {
   readonly settings: Settings
   readonly customRules: boolean
   readonly prompts?: PromptConfig
+  readonly repositories: readonly string[]
   readonly repository: string
   readonly repoDir: string
+  readonly repoDirs: readonly { repository: string; dir: string }[]
   readonly autoClone: boolean
   readonly hasConfig: boolean
   /** The pause the environment or the seed file asks for; absent when neither does and `settings.paused` is a default. */
@@ -127,12 +130,33 @@ const shellQuote = (value: string): string => `'${value.replaceAll("'", "'\\''")
 /** Default git branch prefix for ticket worktrees; kept specific to avoid directory/file ref conflicts with repos that already have an `agent` branch. */
 export const DEFAULT_BRANCH_PREFIX = 'superagent'
 
-/** Build the standard per-ticket worktree prepare command against a local repository clone. */
+/** Build the standard per-ticket worktree prepare command against a single local repository clone. */
 export function defaultPrepareCommand(repoDir: string): string {
   const dir = shellQuote(repoDir)
   return [
     `git -C ${dir} fetch --no-tags "https://github.com/$DSH_SUPERAGENT_GITHUB_REPOSITORY.git" "\${DSH_SUPERAGENT_GITHUB_PR_HEAD:-HEAD}:refs/dsh-superagent/$DSH_SUPERAGENT_TICKET" &&`,
     `git -C ${dir} worktree add -b "${DEFAULT_BRANCH_PREFIX}/$DSH_SUPERAGENT_NAME" "$DSH_SUPERAGENT_DIR" "refs/dsh-superagent/$DSH_SUPERAGENT_TICKET"`,
+  ].join('\n')
+}
+
+/**
+ * Build a multi-repository per-ticket prepare command that prepares `$DSH_SUPERAGENT_DIR` as a ticket workspace folder,
+ * checking out `$DSH_SUPERAGENT_GITHUB_REPOSITORY` into a child worktree when the ticket originated on GitHub (bare-cloning
+ * into `<workspaceRoot>` on first use if needed) and leaving room for sibling checkouts of other watched repositories.
+ */
+export function defaultMultiRepoPrepareCommand(workspaceRoot: string, multiOwner = false): string {
+  const root = shellQuote(workspaceRoot)
+  const rel = multiOwner ? '$DSH_SUPERAGENT_GITHUB_REPOSITORY' : '${DSH_SUPERAGENT_GITHUB_REPOSITORY#*/}'
+  return [
+    'mkdir -p "$DSH_SUPERAGENT_DIR"',
+    'if [ -n "$DSH_SUPERAGENT_GITHUB_REPOSITORY" ]; then',
+    `  repo_dir=${root}/"${rel}"`,
+    '  if [ ! -d "$repo_dir/.git" ] && [ ! -f "$repo_dir/HEAD" ]; then',
+    '    mkdir -p "$(dirname "$repo_dir")" && git clone --bare "https://github.com/$DSH_SUPERAGENT_GITHUB_REPOSITORY.git" "$repo_dir"',
+    '  fi',
+    '  git -C "$repo_dir" fetch --no-tags "https://github.com/$DSH_SUPERAGENT_GITHUB_REPOSITORY.git" "${DSH_SUPERAGENT_GITHUB_PR_HEAD:-HEAD}:refs/dsh-superagent/$DSH_SUPERAGENT_TICKET" &&',
+    `  git -C "$repo_dir" worktree add -b "${DEFAULT_BRANCH_PREFIX}/$DSH_SUPERAGENT_NAME" "$DSH_SUPERAGENT_DIR/${rel}" "refs/dsh-superagent/$DSH_SUPERAGENT_TICKET"`,
+    'fi',
   ].join('\n')
 }
 
@@ -261,8 +285,10 @@ export function resolveSeedPlan(options: {
     cli: DEFAULT_GITHUB_CLI,
     ...seedGithub?.config,
   }
+  const envRepos = readEnv(env, 'DSH_SUPERAGENT_GITHUB_REPOSITORIES')
   const envRepo = readEnv(env, 'DSH_SUPERAGENT_GITHUB_REPOSITORY')
-  if (envRepo !== undefined) githubConfigRaw.repository = envRepo
+  if (envRepos !== undefined) githubConfigRaw.repositories = envRepos.split(/[\s,]+/).filter(Boolean)
+  else if (envRepo !== undefined) githubConfigRaw.repositories = [envRepo]
   const envCli = readEnv(env, 'DSH_SUPERAGENT_GITHUB_CLI')
   if (envCli !== undefined) githubConfigRaw.cli = envCli
   const envObserveIssues = parseBool(readEnv(env, 'DSH_SUPERAGENT_GITHUB_OBSERVE_ISSUES'), 'DSH_SUPERAGENT_GITHUB_OBSERVE_ISSUES')
@@ -287,20 +313,27 @@ export function resolveSeedPlan(options: {
   }
 
   const validatedGithubConfig = githubKind.schema.parse(githubConfigRaw)
-  const repository = validatedGithubConfig.repository
+  const repositories = validatedGithubConfig.repositories
+  const repository = repositories[0] ?? ''
+  const multiOwner = new Set(repositories.map(item => item.split('/')[0]!.toLowerCase())).size > 1
 
   // --- Workspace / Repo dir ---
   const envRepoDir = readEnv(env, 'DSH_SUPERAGENT_REPO_DIR')
   if (envRepoDir !== undefined && !isAbsolute(envRepoDir)) {
     throw new Error(`DSH_SUPERAGENT_REPO_DIR must be an absolute path, got ${JSON.stringify(envRepoDir)}`)
   }
-  const repoName = repository ? repository.split('/')[1]! : ''
   const explicitRepoDir = envRepoDir ?? seed?.workspace?.directory
+  const repoBase = explicitRepoDir !== undefined ? resolve(explicitRepoDir) : workspaceRoot
   // Lexically normalized (`/workspace/r/` -> `/workspace/r`, no symlinks
   // followed), so the prepare command and the default workspace name one path.
-  const repoDir = explicitRepoDir !== undefined
-    ? resolve(explicitRepoDir)
-    : (repository ? (options.workspaceHasGit ? workspaceRoot : join(workspaceRoot, repoName)) : '')
+  const repoDir = repositories.length > 1
+    ? repoBase
+    : explicitRepoDir !== undefined
+      ? resolve(explicitRepoDir)
+      : (repository ? (options.workspaceHasGit ? workspaceRoot : join(workspaceRoot, repository.split('/')[1]!)) : '')
+  const repoDirs = repositories.length > 1
+    ? repositories.map(repo => ({ repository: repo, dir: multiOwner ? join(repoBase, repo) : join(repoBase, repo.split('/')[1]!) }))
+    : repository && repoDir ? [{ repository, dir: repoDir }] : []
   const autoClone = parseBool(readEnv(env, 'DSH_SUPERAGENT_AUTO_CLONE'), 'DSH_SUPERAGENT_AUTO_CLONE')
     ?? seed?.workspace?.autoClone
     ?? true
@@ -329,8 +362,8 @@ export function resolveSeedPlan(options: {
   })
   const githubAllowedCount = policy.sources.github?.allowed.length ?? 0
 
-  // --- Readiness defaults: both repository + at least one allowed GitHub account -> enabled & unpaused ---
-  const readyForGithub = repository !== '' && githubAllowedCount > 0
+  // --- Readiness defaults: at least one repository + at least one allowed GitHub account -> enabled & unpaused ---
+  const readyForGithub = repositories.length > 0 && githubAllowedCount > 0
   const envGithubEnabled = parseBool(readEnv(env, 'DSH_SUPERAGENT_GITHUB_ENABLED'), 'DSH_SUPERAGENT_GITHUB_ENABLED')
   const githubEnabled = envGithubEnabled ?? seedGithub?.enabled ?? readyForGithub
 
@@ -376,7 +409,9 @@ export function resolveSeedPlan(options: {
     ? envPrepare
     : seed?.executor?.prepare !== undefined
       ? seed.executor.prepare
-      : (repository && repoDir ? defaultPrepareCommand(repoDir) : '')
+      : repositories.length > 1
+        ? defaultMultiRepoPrepareCommand(repoDir, multiOwner)
+        : (repository && repoDir ? defaultPrepareCommand(repoDir) : '')
   const blockedCommands = envBlocked !== undefined
     ? envBlocked.split(/[\s,]+/).filter(Boolean)
     : seed?.executor?.blockedCommands
@@ -416,8 +451,10 @@ export function resolveSeedPlan(options: {
     settings,
     customRules: seed?.policy?.rules !== undefined,
     ...prompts ? { prompts } : {},
+    repositories,
     repository,
     repoDir,
+    repoDirs,
     autoClone,
     hasConfig,
     ...requestedPause !== undefined ? { requestedPause } : {},
@@ -508,9 +545,17 @@ export function exportFromDatabase(dbPath: string, configDir?: string, options: 
     const legacySettings = store.readLegacySettings()
     const legacyPrompts = store.readLegacyPrompts()
     const settings = legacySettings ?? SettingsSchema.parse({})
+    const legacyGithub = settings.sources.github
+    const migratedGithub = legacyGithub ? (() => {
+      const { repository: oldRepo, ...config } = legacyGithub.config as Record<string, unknown>
+      if (config.repositories === undefined && typeof oldRepo === 'string') {
+        return { ...legacyGithub, config: { ...config, repositories: oldRepo.trim() ? [oldRepo.trim()] : [] } }
+      }
+      return legacyGithub
+    })() : { enabled: true, config: githubKind.schema.parse({}) }
     const sources: Settings['sources'] = {
       ...settings.sources,
-      github: settings.sources.github ?? { enabled: true, config: githubKind.schema.parse({}) },
+      github: migratedGithub,
     }
     const { paused: _paused, ...rest } = { ...settings, sources }
     let removed: string[]
@@ -586,8 +631,10 @@ function runCli(argv: string[]): void {
 
   if (mode === 'resolve') {
     process.stdout.write(JSON.stringify({
+      repositories: plan.repositories,
       repository: plan.repository,
       repoDir: plan.repoDir,
+      repoDirs: plan.repoDirs,
       autoClone: plan.autoClone,
       hasConfig: plan.hasConfig,
     }) + '\n')

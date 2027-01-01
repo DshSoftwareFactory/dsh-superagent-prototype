@@ -5,6 +5,7 @@ import { promisify } from 'node:util'
 import { z } from 'zod'
 import type { Deployment, SlackBot } from '../deployment.ts'
 import { readToken, slackCall, slackDownload } from './slack-api.ts'
+import { sameName } from './text.ts'
 
 const exec = promisify(execFile)
 const TIMEOUT_MS = 90_000
@@ -53,9 +54,21 @@ function membership(error: unknown): unknown {
   const hint = 'The Feishu bot is not a member of the chat. Add the bot in the chat settings, then retry.'
   return new CliError(hint, error.code, error.exitCode)
 }
+/** GitHub API view scoped to one configured repository; prevents cross-repository path traversal. */
+export interface RepoCommands {
+  readonly repository: string
+  readonly deployment: Deployment
+  withSignal(signal?: AbortSignal): RepoCommands
+  api<T>(schema: z.ZodType<T>, path: string, ...flags: string[]): Promise<T>
+  api(path: string, ...flags: string[]): Promise<string>
+  pages<T>(item: z.ZodType<T>, path: string, tally?: Tally): Promise<T[]>
+}
+
+const NOTIFICATIONS_QUERY = /^[A-Za-z0-9_=&%.~-]*$/
+
 /**
  * Executes gh, lark-cli, and git subprocesses with deployment account credentials, timeouts, and abort signals.
- * Restricts GitHub API calls to the configured repository and translates CLI failures into CliError instances for Sources, MasterAssessor, Outbox, and Settings.
+ * Restricts GitHub API calls to configured repositories (plus account-wide notifications) and translates CLI failures into CliError instances for Sources, MasterAssessor, Outbox, and Settings.
  */
 export class Commands {
   /**
@@ -65,7 +78,11 @@ export class Commands {
   constructor(private readonly resolved: () => Deployment, private readonly environment: Record<string, string | undefined>, private readonly signal: AbortSignal,
     private readonly waits = true) {}
   get deployment(): Deployment { return this.resolved() }
-  get repository(): string { return this.deployment.repository }
+  get repositories(): readonly string[] { return this.deployment.repositories }
+  /** Returns the canonical `owner/name` for `repository` if configured, or undefined otherwise. */
+  resolveRepository(repository: string): string | undefined {
+    return this.deployment.repositories.find(configured => sameName(configured, repository))
+  }
   withSignal(signal?: AbortSignal): Commands { return signal ? new Commands(this.resolved, this.environment, AbortSignal.any([this.signal, signal]), this.waits) : this }
   /** The same commands, whose Slack calls fail at once when Slack limits the rate, for work others wait behind. */
   withoutWaiting(): Commands { return new Commands(this.resolved, this.environment, this.signal, false) }
@@ -76,29 +93,53 @@ export class Commands {
       return stdout
     } catch (error) { throw commandError(error, program) }
   }
-  /** Runs the agent's GitHub CLI and parses its JSON output; callers should prefer `api`, which is restricted to the configured repository and validates output. */
+  /** Runs the agent's GitHub CLI and parses its JSON output; callers should prefer `forRepository(repo).api`, which is restricted to configured repositories and validates output. */
   async gh<T>(args: string[]): Promise<T> { return JSON.parse(await this.run(this.deployment.github.cli, args)) as T }
   /**
-   * Calls the GitHub API on a path within the configured repository, validating JSON output when a schema is provided
-   * or returning raw CLI output (such as raw files or `--include` headers) when omitted.
-   * @throws CliError with GitHub's HTTP status as `code` on failure.
+   * Returns a repository-scoped GitHub API view for `repository`.
+   * @throws when `repository` is not among the deployment's configured repositories.
    */
-  async api<T>(schema: z.ZodType<T>, path: string, ...flags: string[]): Promise<T>
-  async api(path: string, ...flags: string[]): Promise<string>
-  async api<T>(schema: z.ZodType<T> | string, ...rest: string[]): Promise<T | string> {
-    if (typeof schema === 'string') return this.run(this.deployment.github.cli, ['api', this.path(schema), ...rest])
-    const [path = '', ...flags] = rest
-    return schema.parse(await this.gh(['api', this.path(path), ...flags]))
+  forRepository(repository: string): RepoCommands {
+    const canonical = this.resolveRepository(repository)
+    if (!canonical) throw new Error(`GitHub calls are restricted to configured repositories: ${repository}`)
+    const scoped = (commands: Commands): RepoCommands => {
+      const repoPath = (path: string): string => {
+        const outside = /^\/|^[a-z]+:|(^|\/)\.\.?(\/|\?|$)/i.test(path)
+        if (outside) throw new Error('GitHub calls are restricted to the configured repository')
+        return path ? `repos/${canonical}/${path}` : `repos/${canonical}`
+      }
+      async function api<T>(schema: z.ZodType<T>, path: string, ...flags: string[]): Promise<T>
+      async function api(path: string, ...flags: string[]): Promise<string>
+      async function api<T>(schema: z.ZodType<T> | string, ...rest: string[]): Promise<T | string> {
+        if (typeof schema === 'string') return commands.run(commands.deployment.github.cli, ['api', repoPath(schema), ...rest])
+        const [path = '', ...flags] = rest
+        return schema.parse(await commands.gh(['api', repoPath(path), ...flags]))
+      }
+      return {
+        repository: canonical,
+        get deployment() { return commands.deployment },
+        withSignal: signal => scoped(commands.withSignal(signal)),
+        api,
+        pages: async <T>(item: z.ZodType<T>, path: string, tally?: Tally): Promise<T[]> => {
+          const pages = z.array(z.array(z.unknown())).parse(await commands.gh(['api', repoPath(path), '--paginate', '--slurp']))
+          return validItems(item, pages.flat(), tally)
+        },
+      }
+    }
+    return scoped(this)
   }
-  /** Fetches all pages of a GitHub API list within the configured repository, skipping items that fail schema validation. */
-  async pages<T>(item: z.ZodType<T>, path: string, tally?: Tally): Promise<T[]> {
-    const pages = z.array(z.array(z.unknown())).parse(await this.gh(['api', this.path(path), '--paginate', '--slurp']))
+  /** Calls GitHub's account-wide `/notifications` endpoint with raw CLI output (for `--include` headers). */
+  async notifications(query: string, ...flags: string[]): Promise<string> {
+    return this.run(this.deployment.github.cli, ['api', this.notificationsPath(query), ...flags])
+  }
+  /** Fetches all pages of GitHub's account-wide `/notifications` list, skipping items that fail schema validation. */
+  async notificationPages<T>(item: z.ZodType<T>, query: string, tally?: Tally): Promise<T[]> {
+    const pages = z.array(z.array(z.unknown())).parse(await this.gh(['api', this.notificationsPath(query), '--paginate', '--slurp']))
     return validItems(item, pages.flat(), tally)
   }
-  private path(path: string): string {
-    const outside = /^\/|^[a-z]+:|(^|\/)\.\.?(\/|\?|$)/i.test(path)
-    if (outside) throw new Error('GitHub calls are restricted to the configured repository')
-    return path ? `repos/${this.repository}/${path}` : `repos/${this.repository}`
+  private notificationsPath(query: string): string {
+    if (!NOTIFICATIONS_QUERY.test(query)) throw new Error('Invalid GitHub notifications query')
+    return query ? `notifications?${query}` : 'notifications'
   }
   /**
    * Runs the Feishu bot's `lark-cli` and returns the JSON `data` payload.

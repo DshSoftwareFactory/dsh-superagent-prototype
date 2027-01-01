@@ -67,6 +67,7 @@ export interface AssessorHost {
 export const EvalReadSchema = z.object({
   trigger_id: z.string().min(1).describe('Original candidate ID returned by orchestrator_eval; every reference is scoped to this trigger.'),
   resource: z.enum(['message', 'root', 'parent', 'thread', 'file', 'directory', 'image']),
+  repository: z.string().trim().optional().describe('Only for file/directory: watched repository as owner/name from DSH_SUPERAGENT_GITHUB_REPOSITORIES; defaults to the trigger\'s repository when it came from GitHub.'),
   path: z.string().optional().describe('Repository-relative path, only for file/directory.'),
   message_id: z.string().optional().describe('Only for message: omit for the trigger, or the id of a window message or stub.'),
   cursor: z.string().optional().describe('Only for thread: omit on the first page, then the next_cursor of the window or the cursor of next_read. Never a thread or message ID.'),
@@ -74,6 +75,7 @@ export const EvalReadSchema = z.object({
   offset: z.number().int().min(0).default(0).describe('Text pagination: copy next_offset; keep the other arguments unchanged. Images use 0.'),
 }).strict().superRefine((read, ctx) => {
   if ((read.resource === 'file' || read.resource === 'directory') !== (read.path !== undefined)) ctx.addIssue({ code: 'custom', message: 'path is required only for file/directory. To read the source/root/parent, use resource=message/root/parent without a path.' })
+  if (read.repository !== undefined && read.resource !== 'file' && read.resource !== 'directory') ctx.addIssue({ code: 'custom', message: 'repository is only for file/directory.' })
   if (read.message_id !== undefined && read.resource !== 'message') ctx.addIssue({ code: 'custom', message: 'message_id is only for message; use returned image_id for images.' })
   if (read.cursor !== undefined && read.resource !== 'thread') ctx.addIssue({ code: 'custom', message: 'cursor is only for thread. First page: {resource:"thread"}.' })
   if ((read.resource === 'image') !== (read.image_id !== undefined)) ctx.addIssue({ code: 'custom', message: 'Images require image_id from a returned read reference. Read the thread or root first to discover their images.' })
@@ -237,7 +239,7 @@ export class MasterAssessor implements Assessor {
         const key = read.image_id!.slice(read.image_id!.indexOf('/') + 1)
         return source.image(agent, commands, image, key, this.host.deployment.stateDir, signal)
       }
-      const cacheKey = JSON.stringify([read.resource, read.path, read.cursor, read.message_id])
+      const cacheKey = JSON.stringify([read.resource, read.repository, read.path, read.cursor, read.message_id])
       if (read.offset > 0) {
         const cached = snapshots.get(cacheKey)
         if (cached === undefined) throw new Error('Read this resource at offset 0 first')
@@ -263,7 +265,13 @@ export class MasterAssessor implements Assessor {
         body = JSON.stringify({ images: references, next_read: next, ...result.body })
       }
       else {
-        body = await readRepositoryPath(commands, read.path!, read.resource === 'directory' ? 'directory' : 'file')
+        const repository = read.repository
+          ?? (typeof trigger.meta.repository === 'string' ? trigger.meta.repository : undefined)
+          ?? (this.host.deployment.repositories.length === 1 ? this.host.deployment.repositories[0] : undefined)
+        if (!repository) {
+          throw new Error(`Specify repository (one of ${this.host.deployment.repositories.join(', ')}) when reading repository files for a non-GitHub trigger`)
+        }
+        body = await readRepositoryPath(commands.forRepository(repository), read.path!, read.resource === 'directory' ? 'directory' : 'file')
       }
       snapshots.set(cacheKey, body)
       return textPage(read.resource, body, read.offset, 4000)

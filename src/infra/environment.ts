@@ -77,8 +77,8 @@ async function own(file: string, text: string, mode = 0o644): Promise<void> {
  * Atomically writes worker CLI shims and the isolated git configuration file into the state directory, refusing to overwrite foreign files.
  * Each shim strips the shim directory from PATH before exec so wrapper scripts resolving `gh` or `lark-cli` by name reach the real binary.
  */
-export async function writeEnvironment(deployment: Pick<Deployment, 'stateDir' | 'repository' | 'github' | 'feishu' | 'slack'>, blockedCommands: readonly string[]): Promise<void> {
-  const { stateDir, repository, github, feishu, slack } = deployment
+export async function writeEnvironment(deployment: Pick<Deployment, 'stateDir' | 'github' | 'feishu' | 'slack'>, blockedCommands: readonly string[]): Promise<void> {
+  const { stateDir, github, feishu, slack } = deployment
   const dir = workerBin(stateDir)
   await mkdir(dir, { recursive: true })
   const before = await readdir(dir)
@@ -146,11 +146,7 @@ export async function verifyEnvironment(deployment: Pick<Deployment, 'github' | 
   if (helpers.join('\0') !== [`file:${workerGitConfig(stateDir)}`, credentialHelper(github.cli), ''].join('\0')) throw new SetupError('gitTooOld')
 }
 
-/**
- * Verifies that a ticket directory's local or worktree git config defines no custom `credential.*` or `http.*extraheader`
- * keys, which the agent's git would read from the repository's own config and act on.
- */
-export async function verifyDirectory(directory: string, subprocess: SubprocessRuntime, signal: AbortSignal): Promise<void> {
+async function verifyGitDir(directory: string, subprocess: SubprocessRuntime, signal: AbortSignal): Promise<void> {
   const keys = ['git', 'config', '-z', '--show-scope', '--get-regexp', '^(credential\\..*|http\\..*extraheader)$']
   // `git config --get-regexp` exits with code 1 when no keys match.
   const output = await runAsWorker(subprocess, keys, directory, AbortSignal.any([signal, AbortSignal.timeout(60_000)]))
@@ -158,4 +154,19 @@ export async function verifyDirectory(directory: string, subprocess: SubprocessR
   const scoped = output.split('\0')
   const local = scoped.flatMap((scope, index) => index % 2 === 0 && (scope === 'local' || scope === 'worktree') ? [scoped[index + 1]!.split('\n')[0]!] : [])
   if (local.length) throw new Error(`The git configuration of the repository in ${directory} sets ${local.join(', ')}, which the agent's git would also read; remove them.`)
+}
+
+/**
+ * Verifies that a ticket directory (and any immediate child repository checkouts in a multi-repo ticket directory)
+ * defines no local or worktree git `credential.*` or `http.*extraheader` keys, which the agent's git would read and act on.
+ */
+export async function verifyDirectory(directory: string, subprocess: SubprocessRuntime, signal: AbortSignal): Promise<void> {
+  await verifyGitDir(directory, subprocess, signal)
+  const entries = await readdir(directory, { withFileTypes: true }).catch(() => [])
+  for (const entry of entries) {
+    if (!entry.isDirectory() || entry.name === '.git') continue
+    const child = join(directory, entry.name)
+    const hasGit = await lstat(join(child, '.git')).then(() => true, () => false)
+    if (hasGit) await verifyGitDir(child, subprocess, signal)
+  }
 }

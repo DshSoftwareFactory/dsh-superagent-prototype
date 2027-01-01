@@ -138,7 +138,7 @@ async function start() {
     sessionPersistence: { flush: async () => {}, open: async () => history }, permissionPresets: { set: () => {} }, subprocess,
     webServer: { host: '127.0.0.1', port: 3082, register: () => () => {} } }
   for (const [name, service] of Object.entries(services)) ctx.reflect.provide(name, service)
-  const github = { enabled: true, config: { repository: 'acme/widgets', cli: AGENT } }
+  const github = { enabled: true, config: { repositories: ['acme/widgets'], cli: AGENT } }
   const allowed = { feishu: { allowed: [{ id: MEMBER, name: 'Alice' }], syncChat: CHAT }, github: { allowed: [{ id: 'alice' }] } }
   const feishuSource = { enabled: true, config: { cli: BOT, chats: [{ chatId: CHAT, listen: 'all' }], directMessages: true } }
   const { paused: _paused, ...initialConfig } = SettingsSchema.parse({

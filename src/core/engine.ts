@@ -49,10 +49,11 @@ export class Engine {
   /**
    * A Source's request to make an open ticket follow one of its Threads, such as a pull request's, `own` when the ticket
    * opened it: the ticket subscribes to it, and a ready report ends it only once `followsDone` holds (see `Tickets.followsDone`).
+   * Pass `{ prerequisite: true }` for an intermediate dependency Thread whose close wakes the worker instead of ending the ticket.
    * @throws UserError when the ticket is unknown or has ended.
    */
-  bindThread(ticketId: string, thread: ThreadRef, own: boolean): Ticket {
-    return this.repo.atomic(() => this.tickets.bind(ticketId, thread, own))
+  bindThread(ticketId: string, thread: ThreadRef, own: boolean, options?: { prerequisite?: boolean }): Ticket {
+    return this.repo.atomic(() => this.tickets.bind(ticketId, thread, own, options))
   }
   /**
    * A Source's fact that a Thread closed, such as its pull request's merge, at the time it happened. An open ticket that

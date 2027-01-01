@@ -126,7 +126,7 @@ function setupView(runtime: HttpHost) {
   return {
     machine: machineView(runtime.machine), config: runtime.config.info(), problem: runtime.setupProblem ?? null, feishuProblem: runtime.feishuProblem ?? null,
     slackProblem: runtime.slackProblem ?? null,
-    accounts: resolved ? { repository: resolved.repository, agent: resolved.github.login, feishu: resolved.feishu ? { appId: resolved.feishu.appId, brand: resolved.feishu.brand, botId: resolved.feishu.botId, name: resolved.feishu.name } : null,
+    accounts: resolved ? { repositories: resolved.repositories, agent: resolved.github.login, feishu: resolved.feishu ? { appId: resolved.feishu.appId, brand: resolved.feishu.brand, botId: resolved.feishu.botId, name: resolved.feishu.name } : null,
       slack: resolved.slack ? { teamId: resolved.slack.teamId, url: resolved.slack.url, userId: resolved.slack.userId, name: resolved.slack.name } : null } : null,
   }
 }

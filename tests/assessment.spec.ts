@@ -9,6 +9,7 @@ import { SettingsSchema } from '../src/policy.ts'
 import { testDeployment } from './fixtures/deployment.ts'
 import { deferred } from './fixtures/async.ts'
 import { githubKind } from '../src/sources/github.ts'
+import { githubThreadId, githubThreadKey } from '../src/sources/github-trigger.ts'
 import { SourceRegistry } from '../src/sources/registry.ts'
 
 /** Assessor fixture backed by in-memory repositories and fake GitHub Issue and file reads. */
@@ -17,8 +18,10 @@ function setup(strength: 'explicit' | 'inferred' = 'inferred', bodies = Array.fr
   const comments = bodies.map((body, i) => ({ id: i, html_url: `https://github.com/acme/widgets/issues/1#c${i}`,
     user: { login: 'bob' }, created_at: '2026-09-09T00:00:00Z', body }))
   const gate = { issue: undefined as Promise<void> | undefined }
+  const deployment = testDeployment()
   const commands = {
-    repository: 'acme/widgets', deployment: testDeployment(),
+    repositories: deployment.repositories, deployment,
+    resolveRepository(repo: string) { return deployment.repositories.find(item => item.toLowerCase() === repo.toLowerCase()) },
     withSignal() { return commands },
     gh: vi.fn(async (args: string[]) => {
       await gate.issue
@@ -28,9 +31,18 @@ function setup(strength: 'explicit' | 'inferred' = 'inferred', bodies = Array.fr
         user: { login: 'bob' }, created_at: '2026-09-09T00:00:00Z', title: 'Issue', body: 'body' }
     }),
     run: vi.fn(async () => 'export const value = 1\n'),
-    // A string first argument is a raw file path; otherwise validate the fake gh response against the schema.
-    api: vi.fn(async (schema: unknown, ...rest: string[]) => typeof schema === 'string' ? 'export const value = 1\n'
-      : (schema as { parse(value: unknown): unknown }).parse(await (commands as unknown as { gh(args: string[]): Promise<unknown> }).gh(['api', rest[0]!]))),
+    forRepository(repo: string) {
+      const canonical = commands.resolveRepository(repo)
+      if (!canonical) throw new Error(`GitHub calls are restricted to configured repositories: ${repo}`)
+      const scoped = {
+        repository: canonical, deployment,
+        withSignal() { return scoped },
+        api: vi.fn(async (schema: unknown, ...rest: string[]) => typeof schema === 'string' ? 'export const value = 1\n'
+          : (schema as { parse(value: unknown): unknown }).parse(await commands.gh(['api', rest[0]!]))),
+        pages: vi.fn(async () => comments),
+      }
+      return scoped
+    },
   } as unknown as Commands
   const repo = new MemoryRepositories()
   const sources = new SourceRegistry(() => SettingsSchema.parse({}))
@@ -59,8 +71,8 @@ function setup(strength: 'explicit' | 'inferred' = 'inferred', bodies = Array.fr
   const size = () => kept.evals.size
   return { repo, engine, assessor, tools, size, gate }
 }
-const issue = (n: number): Trigger => ({ id: `issue-${n}`, source: 'github', threads: [{ source: 'github', id: String(n) }], actor: { source: 'github', id: 'bob' }, human: true,
-  at: new Date(Date.UTC(2026, 8, 9, 0, 0, n)).toISOString(), text: `issue ${n}`, url: `https://github.com/acme/widgets/issues/${n}`, meta: { number: n } })
+const issue = (n: number): Trigger => ({ id: `issue-${n}`, source: 'github', threads: [{ source: 'github', id: githubThreadId('acme/widgets', n) }], actor: { source: 'github', id: 'bob' }, human: true,
+  at: new Date(Date.UTC(2026, 8, 9, 0, 0, n)).toISOString(), text: `issue ${n}`, url: `https://github.com/acme/widgets/issues/${n}`, meta: { repository: 'acme/widgets', number: n } })
 const signal = new AbortController().signal
 
 it('keeps nothing for an Eval once it is decided, as for one that timed out', async () => {
@@ -75,7 +87,7 @@ it('keeps nothing for an Eval once it is decided, as for one that timed out', as
   }
   s.engine.receive(issue(9)); s.engine.evaluateDue()
   await s.assessor.context('issue-9', signal)
-  const thread = s.repo.threads.get('github:9')!
+  const thread = s.repo.threads.get(githubThreadKey('acme/widgets', 9))!
   s.repo.threads.save({ ...thread, expired: 2, evaluating: { ...thread.evaluating!, delivered: '2000-01-01T00:00:00.000Z', deadline: '2000-01-01T00:00:00.000Z' } })
   s.engine.evaluateDue()
   expect(s.size()).toBe(0)
@@ -136,7 +148,7 @@ it('loads a window without the assessment instructions: the trigger once, cut me
   const bodies = Array.from({ length: 30 }, (_, i) => `comment ${i}: ${'the label reads oddly on the settings page. '.repeat(i % 4 === 0
     ? 40 : 3)}`)
   const s = setup('inferred', bodies)
-  const trigger = { ...issue(1), id: 'c15', text: bodies[15]!, url: 'https://github.com/acme/widgets/issues/1#c15', meta: { number: 1,
+  const trigger = { ...issue(1), id: 'c15', text: bodies[15]!, url: 'https://github.com/acme/widgets/issues/1#c15', meta: { repository: 'acme/widgets', number: 1,
     kind: 'comment' } }
   s.engine.receive(trigger); s.engine.evaluateDue()
   const result = await s.assessor.context('c15', signal) as Record<string, unknown> & { thread: { messages: Record<string, unknown>[] } }
@@ -180,4 +192,50 @@ it('lets the main Session read on from the cursor its loaded window ends with, a
   s2.engine.receive(long); s2.engine.receive({ ...issue(3), threads: issue(1).threads }); s2.engine.evaluateDue()
   const other = await s2.assessor.context('issue-3', signal) as { batch: Record<string, unknown>[] }
   expect(other.batch).toEqual([expect.objectContaining({ trigger_id: 'long', chars: long.text.length, read: 'trigger/long' })])
+})
+
+it('routes orchestrator_eval_read file reads to a requested watched repository and rejects unwatched ones', async () => {
+  const deployment = testDeployment({ repositories: ['acme/widgets', 'acme/dep'] })
+  const readRepos: string[] = []
+  const commands = {
+    repositories: deployment.repositories, deployment,
+    resolveRepository(repo: string) { return deployment.repositories.find(item => item.toLowerCase() === repo.toLowerCase()) },
+    withSignal() { return commands },
+    forRepository(repo: string) {
+      const canonical = commands.resolveRepository(repo)
+      if (!canonical) throw new Error(`GitHub calls are restricted to configured repositories: ${repo}`)
+      const scoped = {
+        repository: canonical, deployment,
+        withSignal() { return scoped },
+        api: vi.fn(async () => { readRepos.push(canonical); return `from ${canonical}\n` }),
+        pages: vi.fn(async () => []),
+      }
+      return scoped
+    },
+  } as unknown as Commands
+  const repo = new MemoryRepositories()
+  const sources = new SourceRegistry(() => SettingsSchema.parse({ sources: { github: { enabled: true, config: { repositories: ['acme/widgets', 'acme/dep'] } } } }))
+  sources.register(githubKind)
+  let engine!: Engine
+  const assessor = new MasterAssessor({
+    get engine() { return engine }, commands, deployment, settings: () => SettingsSchema.parse({}),
+    threadContext: () => undefined,
+    effects: { enqueue: () => {}, handle: () => {} }, paused: () => false, deliver: async () => {}, candidateCard: async c => ({ eval_id: c.evalId }),
+  })
+  const policy: Policy = { version: 'v1', paused: false, evalTimeoutMs: 600_000, gate: () => ({ admissible: true, strength: 'inferred', basis: { via: 'followup' } }),
+    revalidate: () => true, canFollowUp: t => t.human, admitsInferred: rules => rules.length > 0 }
+  engine = new Engine({ repo, policy: () => policy, scope: { scope: () => ({ listened: true, observed: true }) }, assessor,
+    executor: { start: async () => {}, deliver: async () => {}, stop: async () => {} }, outbox: { send: () => {}, status: () => undefined, withdraw: () => {} } })
+  const feishuTrigger: Trigger = { id: 'f1', source: 'feishu', threads: [{ source: 'feishu', id: 'oc_1:om_1' }], actor: { source: 'feishu', id: 'ou_alice' },
+    human: true, at: '2026-09-09T00:00:00Z', text: 'check dep', meta: {} }
+  engine.receive(feishuTrigger); engine.evaluateDue()
+  await assessor.context('f1', signal)
+  // Multiple repositories configured for a non-GitHub trigger require an explicit repository argument.
+  await expect(assessor.read({} as Agent, EvalReadSchema.parse({ trigger_id: 'f1', resource: 'file', path: 'README.md' }), signal))
+    .rejects.toThrow(/Specify repository/)
+  const depFile = await assessor.read({} as Agent, EvalReadSchema.parse({ trigger_id: 'f1', resource: 'file', repository: 'acme/dep', path: 'README.md' }), signal)
+  expect(depFile).toMatchObject({ text: 'from acme/dep\n' })
+  expect(readRepos).toEqual(['acme/dep'])
+  await expect(assessor.read({} as Agent, EvalReadSchema.parse({ trigger_id: 'f1', resource: 'file', repository: 'other/unwatched', path: 'README.md' }), signal))
+    .rejects.toThrow(/configured repositories/)
 })

@@ -14,15 +14,23 @@ const CommentSchema = z.looseObject({
 const gone = (error: unknown): boolean => error instanceof CliError
   && (error.code === 410 || (error.code === 403 && /locked/i.test(error.message)))
 const missing = (error: unknown): boolean => error instanceof CliError && (error.code === 404 || error.code === 410)
+
+/** Whether a GitHub reply target still belongs to one of the configured repositories. */
+export function githubChannelAllowed(address: Record<string, string>, config: { repositories: readonly string[] }): boolean {
+  const repository = address.repository
+  return !!repository && config.repositories.some(repo => sameName(repo, repository))
+}
+
 /** Posts a comment or review-thread reply with an embedded HTML marker so retries do not create duplicate comments. */
 export async function sendGithub(host: Pick<SourceContext, 'commands'>, message: OutboundMessage): Promise<'sent' | 'gone'> {
-  const { commands } = host
-  const { repository, github } = commands.deployment
+  const repository = message.channel.address.repository ?? ''
   const number = Number(message.channel.address.number)
-  if (!number) throw new Error('Missing GitHub reply target')
+  if (!repository || !number) throw new Error('Missing GitHub reply target')
+  const commands = host.commands.forRepository(repository)
+  const { github } = commands.deployment
   try {
     // Retained trigger URLs also route replies queued before thread-aware delivery.
-    const address = githubAddress(message.channel.address.url ?? '', repository)
+    const address = githubAddress(message.channel.address.url ?? '', commands.repository)
     let rootId: number | undefined
     if (address?.pr && address.discussion && address.number === number) {
       // Fall back to a top-level PR comment if the target inline review comment was deleted.
@@ -43,10 +51,12 @@ export async function sendGithub(host: Pick<SourceContext, 'commands'>, message:
     throw error
   }
 }
-export function githubLink(address: Record<string, string>, links: ChannelLinks): ChannelLink {
+export function githubLink(address: Record<string, string>, _links: ChannelLinks): ChannelLink {
+  const repository = address.repository ?? ''
   const number = address.number ?? ''
-  const review = !!links.repository && !!githubAddress(address.url ?? '', links.repository)?.discussion
-  return { url: address.url ?? (links.repository ? githubPage(links.repository, Number(number)) : ''),
-    label: review ? { zh: `GitHub #${number} 的 review 讨论`, en: `Review discussion on GitHub #${number}` }
-      : { zh: `GitHub #${number}`, en: `GitHub #${number}` } }
+  const named = repository ? `${repository}#${number}` : `#${number}`
+  const review = !!repository && !!githubAddress(address.url ?? '', repository)?.discussion
+  return { url: address.url ?? (repository && number ? githubPage(repository, Number(number)) : ''),
+    label: review ? { zh: `GitHub ${named} 的 review 讨论`, en: `Review discussion on GitHub ${named}` }
+      : { zh: `GitHub ${named}`, en: `GitHub ${named}` } }
 }

@@ -230,7 +230,12 @@ const ROUTES: readonly Route[] = [
     const commands = read.host.commands.withSignal(read.signal)
     return sourcePage(read, 'Slack', () => slackRead(commands, ref, read.resource, read.host.slackPageSize()))
   }],
-  ['github/', read => sourcePage(read, 'GitHub', () => readGithub(read.host.commands.withSignal(read.signal), read.resource))],
+  ['github/', read => {
+    const ticket = read.ticketId ? read.host.store.tickets.get(read.ticketId) : undefined
+    const origin = ticket ? read.host.store.triggers.get(ticket.origin.triggerId) : undefined
+    const defaultRepo = origin?.source === 'github' && typeof origin.meta.repository === 'string' ? origin.meta.repository : undefined
+    return sourcePage(read, 'GitHub', () => readGithub(read.host.commands.withSignal(read.signal), read.resource, defaultRepo))
+  }],
   ['trigger/', async read => {
     const { host, rest, ticketId, offset, signal } = read
     if (!rest || rest.includes('/')) throw new Error('Unknown context resource')

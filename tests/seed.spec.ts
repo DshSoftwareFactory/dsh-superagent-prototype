@@ -9,7 +9,7 @@ import { Prompts, builtInBase, builtInParts, defaultPrompts } from '../src/app/p
 import { Store } from '../src/app/store.ts'
 import { KV } from '../src/kv.ts'
 import { SettingsSchema } from '../src/policy.ts'
-import { DEFAULT_BRANCH_PREFIX, DEFAULT_GITHUB_CLI, DEFAULT_TICKET_ROOT_NAME, checkConfigDir, defaultPrepareCommand, exportFromDatabase, initConfigDir, parseRoleModel, resolveSeedPlan, seedBesideConfigDir, writeSeedDatabase } from '../src/seed.ts'
+import { DEFAULT_BRANCH_PREFIX, DEFAULT_GITHUB_CLI, DEFAULT_TICKET_ROOT_NAME, checkConfigDir, defaultMultiRepoPrepareCommand, defaultPrepareCommand, exportFromDatabase, initConfigDir, parseRoleModel, resolveSeedPlan, seedBesideConfigDir, writeSeedDatabase } from '../src/seed.ts'
 
 const dirs: string[] = []
 function tempDir(): string {
@@ -62,7 +62,7 @@ describe('resolveSeedPlan', () => {
     expect(plan.repoDir).toBe('')
     expect(plan.settings.paused).toBe(true)
     expect(plan.settings.eval.mode).toBe('off')
-    expect(plan.settings.sources.github).toMatchObject({ enabled: false, config: { repository: '', cli: DEFAULT_GITHUB_CLI, observePulls: true } })
+    expect(plan.settings.sources.github).toMatchObject({ enabled: false, config: { repositories: [], cli: DEFAULT_GITHUB_CLI, observePulls: true } })
     expect(plan.settings.sources.feishu).toMatchObject({ enabled: false })
     expect(plan.settings.executor.prepare).toBe('')
     expect(plan.settings.executor.directory).toBe(`/workspace/${DEFAULT_TICKET_ROOT_NAME}`)
@@ -115,7 +115,7 @@ describe('resolveSeedPlan', () => {
     expect(plan.settings.executor.prepare).toBe(defaultPrepareCommand('/workspace/arkanecloud'))
     expect(plan.settings.sources.github).toMatchObject({
       enabled: true,
-      config: { repository: 'arkanecloud-dev/arkanecloud', cli: DEFAULT_GITHUB_CLI },
+      config: { repositories: ['arkanecloud-dev/arkanecloud'], cli: DEFAULT_GITHUB_CLI },
     })
     expect(plan.settings.policy.sources.github).toMatchObject({
       allowed: [{ id: 'louisremi' }, { id: 'alice' }],
@@ -154,7 +154,7 @@ describe('resolveSeedPlan', () => {
     expect(fromEnv.repoDir).toBe('/workspace/widgets')
     expect(fromEnv.settings.executor.prepare).toBe(defaultPrepareCommand('/workspace/widgets'))
     const fromSeed = resolveSeedPlan({
-      seedJson: { workspace: { directory: '/srv/repos/widgets/' }, sources: { github: { config: { repository: 'acme/widgets' } } } },
+      seedJson: { workspace: { directory: '/srv/repos/widgets/' }, sources: { github: { config: { repositories: ['acme/widgets'] } } } },
     })
     expect(fromSeed.repoDir).toBe('/srv/repos/widgets')
   })
@@ -185,7 +185,7 @@ describe('resolveSeedPlan', () => {
         sources: {
           github: {
             enabled: true,
-            config: { repository: 'acme/from-file', observePulls: true, pollSeconds: 120 },
+            config: { repositories: ['acme/from-file'], observePulls: true, pollSeconds: 120 },
           },
         },
         policy: {
@@ -207,7 +207,7 @@ describe('resolveSeedPlan', () => {
     expect(plan.settings.eval).toEqual({ mode: 'auto', timeoutSeconds: 180, model: null })
     expect(plan.settings.sources.github).toMatchObject({
       enabled: true,
-      config: { repository: 'acme/from-env', cli: DEFAULT_GITHUB_CLI, observePulls: true, pollSeconds: 120 },
+      config: { repositories: ['acme/from-env'], cli: DEFAULT_GITHUB_CLI, observePulls: true, pollSeconds: 120 },
     })
     expect(plan.settings.policy.sources.github).toMatchObject({
       allowed: [{ id: 'alice' }, { id: 'bob' }],
@@ -243,6 +243,39 @@ describe('resolveSeedPlan', () => {
     expect(() => resolveSeedPlan({ env: { DSH_SUPERAGENT_PAUSED: 'maybe' } })).toThrow(/boolean/)
     expect(() => resolveSeedPlan({ seedJson: { bogusKey: true } })).toThrow()
     expect(() => resolveSeedPlan({ env: { DSH_SUPERAGENT_REPO_DIR: 'relative/path' } })).toThrow(/absolute/)
+  })
+
+  it('seeds multiple watched repositories from DSH_SUPERAGENT_GITHUB_REPOSITORIES with multi-repo prepare command and owner-aware repoDirs', () => {
+    const singleOwner = resolveSeedPlan({
+      env: {
+        DSH_SUPERAGENT_GITHUB_REPOSITORIES: 'acme/app, acme/dep',
+        DSH_SUPERAGENT_GITHUB_REPOSITORY: 'acme/ignored-when-plural-set',
+        DSH_SUPERAGENT_GITHUB_ALLOWED: 'alice',
+      },
+    })
+    expect(singleOwner.repositories).toEqual(['acme/app', 'acme/dep'])
+    expect(singleOwner.repository).toBe('acme/app')
+    expect(singleOwner.repoDirs).toEqual([
+      { repository: 'acme/app', dir: '/workspace/app' },
+      { repository: 'acme/dep', dir: '/workspace/dep' },
+    ])
+    expect(singleOwner.settings.sources.github).toMatchObject({
+      enabled: true,
+      config: { repositories: ['acme/app', 'acme/dep'] },
+    })
+    expect(singleOwner.settings.executor.prepare).toBe(defaultMultiRepoPrepareCommand('/workspace', false))
+    expect(singleOwner.settings.executor.prepare).toContain('DSH_SUPERAGENT_GITHUB_REPOSITORY')
+
+    const multiOwner = resolveSeedPlan({
+      env: {
+        DSH_SUPERAGENT_GITHUB_REPOSITORIES: 'org-a/shared org-b/shared',
+        DSH_SUPERAGENT_GITHUB_ALLOWED: 'alice',
+      },
+    })
+    expect(multiOwner.repoDirs).toEqual([
+      { repository: 'org-a/shared', dir: '/workspace/org-a/shared' },
+      { repository: 'org-b/shared', dir: '/workspace/org-b/shared' },
+    ])
   })
 })
 
@@ -358,7 +391,10 @@ describe('writeSeedDatabase, initConfigDir, exportFromDatabase and CLI', () => {
     const reopened = new Store(db, () => {}, config)
     try {
       expect(reopened.paused()).toBe(true)
-      expect(reopened.settings()).toMatchObject(legacySettings)
+      expect(reopened.settings()).toMatchObject({
+        ...legacySettings,
+        sources: { github: { enabled: true, config: { repositories: ['acme/legacy'], cli: '/usr/local/bin/gh', observePulls: true } } },
+      })
       expect(config.prompts()).toEqual(legacyPrompts)
       // Legacy KV rows remain intact for rollback safety.
       expect(reopened.readLegacySettings()).toEqual(legacySettings)
@@ -376,7 +412,7 @@ describe('writeSeedDatabase, initConfigDir, exportFromDatabase and CLI', () => {
     const ws = join(dir, 'ws')
     mkdirSync(ws)
     writeFileSync(seedPath, JSON.stringify({
-      sources: { github: { config: { repository: 'acme/cli-test' } } },
+      sources: { github: { config: { repositories: ['acme/cli-test'] } } },
       policy: { sources: { github: { allowed: ['alice'] } } },
     }))
     const script = fileURLToPath(new URL('../src/seed.ts', import.meta.url))
@@ -384,10 +420,12 @@ describe('writeSeedDatabase, initConfigDir, exportFromDatabase and CLI', () => {
       process.execPath,
       ['--experimental-transform-types', '--no-warnings', script, '--resolve', '--seed-json', seedPath, '--workspace-root', ws],
       { encoding: 'utf8', env: { PATH: process.env.PATH } },
-    )) as { repository: string; repoDir: string; autoClone: boolean; hasConfig: boolean }
+    )) as { repository: string; repositories: string[]; repoDir: string; repoDirs: { repository: string; dir: string }[]; autoClone: boolean; hasConfig: boolean }
     expect(resolved).toEqual({
       repository: 'acme/cli-test',
+      repositories: ['acme/cli-test'],
       repoDir: join(ws, 'cli-test'),
+      repoDirs: [{ repository: 'acme/cli-test', dir: join(ws, 'cli-test') }],
       autoClone: true,
       hasConfig: true,
     })

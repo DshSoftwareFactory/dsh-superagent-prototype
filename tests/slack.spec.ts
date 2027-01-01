@@ -61,7 +61,7 @@ describe('Slack messages as Triggers', () => {
     expect(reply.addressed).toBeUndefined()
     expect(slackParent(reply)).toBe(mention.id)
     expect(triggerOf('DALICE', { ts: TS, user: 'UALICE', text: 'hello' }).addressed).toBe('direct')
-    expect(slackKind.find!(reply.url!)).toEqual({ threads: [`slack:CTEAM:${TS}`], terms: ['/archives/CTEAM/p1790000100000200'] })
+    expect(slackKind.find!(reply.url!, slackKind.schema.parse({}))).toEqual({ threads: [`slack:CTEAM:${TS}`], terms: ['/archives/CTEAM/p1790000100000200'] })
   })
   it('ignores its own and system messages, and marks bots', () => {
     const none = (message: object) => { expect(slackTrigger('CTEAM', { ts: TS, text: 'x', ...message }, bot)).toBeUndefined() }
