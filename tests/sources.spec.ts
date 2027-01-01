@@ -472,6 +472,8 @@ describe('github source', () => {
     // Mentions that GitHub does not read as closing ones still get the line.
     expect(closing('Follows up on https://github.com/acme/widgets/issues/7.')).toMatch(/\n\nCloses #7$/)
     expect(closing('Closes #70')).toMatch(/\n\nCloses #7$/)
+    // Another repository's #7 is another Issue.
+    for (const body of ['Fixes acme/core#7', 'Part of https://github.com/acme/core/issues/7']) expect(closing(body), body).toBe(`${body}\n\nCloses #7`)
     for (const body of ['Closes #7', 'fixes: #7', 'Resolved acme/widgets#7', 'Fix https://github.com/acme/widgets/issues/7',
       'Refs #7: the dark theme remains', 'Part of #7']) {
       expect(closing(body), body).toBeUndefined()
@@ -521,7 +523,7 @@ describe('github source', () => {
       expect(await linkOriginIssue(h, { ...pr, body }), body).toBe(true)
       expect(api.mock.calls[0]!.at(-1)).toBe(`body=${partial}`)
     }
-    for (const body of ['Part of #7', 'Fixes #70', 'Prefixes #7']) expect(await linkOriginIssue(h, { ...pr, body }), body).toBe(false)
+    for (const body of ['Part of #7', 'Fixes #70', 'Prefixes #7', 'Fixes acme/core#7', 'Closes https://github.com/acme/core/issues/7']) expect(await linkOriginIssue(h, { ...pr, body }), body).toBe(false)
     // As the deliverable after all it is to close the Issue again, which only the worker can judge.
     const partial = { ...pr, body: 'Part of #7' }
     expect(claimPull(h, 't7', partial, 'deliverable')).toBeUndefined()

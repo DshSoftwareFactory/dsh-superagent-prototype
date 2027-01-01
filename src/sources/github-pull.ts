@@ -154,9 +154,9 @@ export function originIssue(ctx: Pick<SourceContext, 'triggers' | 'deployment'>,
 type IssueRef = Pick<Located, 'repository' | 'number'>
 /** The Issue as written in a PR of `repository`: `#n` in the Issue's own one, `owner/name#n` in any other. */
 const issueName = ({ repository: { key, name }, number }: IssueRef, repository: Repository): string => `${key === repository.key ? '' : name}#${number}`
-/** Matches the Issue as a PR's body in `repository` may name it: as `issueName` does, by `owner/name#n`, or by its URL. */
+/** Matches the Issue as a PR's body in `repository` may name it: as `issueName` does, by `owner/name#n`, or by its URL. Another repository's Issue with the same number is another Issue. */
 function issueReference({ repository: { key, name }, number }: IssueRef, repository: Repository): string {
-  const named = key === repository.key ? '[\\w.-]+/[\\w.-]+' : escapeRegExp(name)
+  const named = escapeRegExp(name)
   return `(?:(?:${named})${key === repository.key ? '?' : ''}#${number}(?!\\d)|https://github\\.com/${named}/issues/${number}(?!\\d))`
 }
 const CLOSING = '\\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\\b\\s*:?\\s*'
