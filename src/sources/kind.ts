@@ -23,7 +23,7 @@ export type FieldSpec =
   | FieldBase & { type: 'rows'; columns: ({ key: string; label: Localized; type: 'text'; pattern?: string; optional?: boolean; choose?: Localized; refresh?: Localized } | { key: string; label: Localized; type: 'select'; options: { value: string; label: Localized }[] })[] }
 
 export interface VariableSpec { key: string; description: Localized }
-/** `repository` is the one a ticket works in, by name. */
+/** `repository` is the key of the one a ticket works in; absent outside a ticket. */
 export interface EnvironmentInput<C> { deployment: Deployment; config: C; trigger?: Trigger; repository?: string }
 export interface AdmissionRowView { id: string; label: Localized | string; note: Localized; cells: { listedUnaddressed: boolean; unlistedAddressed: boolean; unlistedUnaddressed: boolean } }
 /** Policy extension for a source kind, defining allowed senders, admission table rows, and optional external roster sync. */
@@ -47,7 +47,7 @@ export type ChannelLinks = Partial<Pick<Deployment, 'repositories' | 'feishu' | 
 /** Outbound messaging adapter for a source kind's threads. */
 export interface SourceChannel<C> {
   /** Whether a reply may still go to `address`; without it, every address may receive replies. */
-  allowed?(address: Record<string, string>, config: C): boolean
+  allowed?(address: Record<string, string>, config: C, resolved?: ResolvedScope): boolean
   /**
    * Sends a message idempotently by ID; returns `'gone'` when the target conversation no longer accepts replies.
    * @throws when delivery failed but may succeed on a later retry.
@@ -75,6 +75,8 @@ export interface ThreadContext<C> {
   image?(agent: Agent, commands: Commands, trigger: Trigger, message: { id: string; text: string }, key: string, stateDir: string,
     signal: AbortSignal): Promise<unknown>
 }
+/** What setup resolved of a configuration: the GitHub repositories with their current names; absent while setup waits, when no Source receives anything. */
+export interface ResolvedScope { repositories?: readonly Repository[] | undefined }
 /** Where a query was written: the repositories on the GitHub Source's list, and the Trigger that holds it, if one does. */
 export interface FindScope { repositories?: readonly Repository[]; trigger?: Trigger }
 export interface TriggerContext {
@@ -99,7 +101,7 @@ export interface SourceKind<C extends Record<string, unknown> = Record<string, u
   /** Health entry names owned by this kind under `health[...]`; no other kind or core loop may report them. */
   health: string[]
   /** Listening rule for a trigger (or recorded Mandate basis) of this kind; kinds without `scope` listen to everything they produce and observe none of it. */
-  scope?(input: { meta: Record<string, unknown> }, config: C): ScopeResult
+  scope?(input: { meta: Record<string, unknown> }, config: C, resolved?: ResolvedScope): ScopeResult
   /** Outbound reply adapter; kinds without `channel` produce no replies or channel checks. */
   channel?: SourceChannel<C>
   /** Bounded context reader for assessments; assessments of a kind without `threadContext` read none. */

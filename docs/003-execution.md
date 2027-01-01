@@ -135,7 +135,7 @@ The Ticket is done when none of the pull requests it opened remain open. If it o
 
 #### Several repositories
 
-With several repositories on the GitHub Source's list, a Thread, a resource and a reference name the repository: `github:owner/name#12`, `github/owner/name/pulls/12` and `owner/name#12`. The first repository an installation set up keeps the short forms, `github:12` and `github/pulls/12`, also after another becomes the default. An Executor whose Ticket works in another repository must use the full forms.
+With several repositories on the GitHub Source's list, a Thread, a resource and a reference name the repository: `github:owner/name#12`, `github/owner/name/pulls/12` and `owner/name#12`. These names, as records do, keep the first name a repository had here, also after GitHub renames it. The first repository an installation set up keeps the short forms, `github:12` and `github/pulls/12`, also after another becomes the default. An Executor whose Ticket works in another repository must use the full forms.
 
 A pull request in the Ticket's own repository is a deliverable unless the Executor says otherwise, and one in any other repository is a prerequisite. This holds too for a pull request the Source finds on the Ticket's branch before the Executor reports it. A deliverable in another repository than the Issue's closes it with `Closes owner/name#<number>`.
 
@@ -149,7 +149,7 @@ When a prerequisite merges, or closes without merging, the Ticket gets an Input 
 
 A `ready` Report on a Ticket that has only prerequisites asks people to review them. It does not end the Ticket while one is open or its close is unread; afterwards it ends the Ticket as completed.
 
-The Ticket's own prerequisites are subscribed to like its other pull requests. Their descriptions never close the Issue the Ticket started on: a `Closes #<number>` line at the end becomes `Part of #<number>`.
+The Ticket's own prerequisites are subscribed to like its other pull requests. Merging one must not close the Issue the Ticket started on, so on the next poll every closing reference to that Issue in its description, such as `Fixes #<number>`, becomes `Part of #<number>`. Closing keywords in commit messages cannot be changed this way; the Executor is told not to write them.
 
 A pull request the agent did not open, such as a release bot's, can be a prerequisite of any number of Tickets. They only wait for its end: its comments and CI reach none of them, and its messages grant nothing. `orchestrator_thread_unrelated` ends the wait.
 

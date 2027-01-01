@@ -1,6 +1,6 @@
 /** Pull request binding, lifecycle observation, and terminal IM notification helpers. */
 import { z } from 'zod'
-import { key, liveTicket, waitsOnly, type Follow, type OutboundMessage, type ThreadFact, type Ticket, type Trigger } from '../core/index.ts'
+import { key, liveTicket, UserError, waitsOnly, type Follow, type OutboundMessage, type ThreadFact, type Ticket, type Trigger } from '../core/index.ts'
 import type { Deployment } from '../deployment.ts'
 import { escapeRegExp, sameName } from '../infra/text.ts'
 import type { SourceContext } from './host.ts'
@@ -51,17 +51,27 @@ export const agentPull = (pr: { user: { login: string }; head?: { repo?: { full_
 /** The repository of a GitHub Trigger; undefined for another Source's Trigger and for a repository that left the list. */
 export const triggerRepository = (repositories: readonly Repository[], trigger?: Pick<Trigger, 'source' | 'meta'>): Repository | undefined =>
   trigger?.source === SOURCE ? repositoryOf(repositories, trigger.meta.repository) : undefined
-/** The repository a ticket works in: the one its directory holds, else the one it started in, else the default one. */
-export const ticketRepository = ({ deployment: { repositories }, triggers }:
-  Pick<SourceContext, 'deployment'> & { triggers: Pick<SourceContext['triggers'], 'get'> },
-  ticket: Pick<Ticket, 'execution' | 'origin'>): Repository => (ticket.execution?.repository ? repositoryOf(repositories, ticket.execution.repository) : undefined)
-  ?? triggerRepository(repositories, triggers.get(ticket.origin.triggerId)) ?? repositories[0]!
+/**
+ * The repository work on a Trigger belongs in: a GitHub Trigger's own, and the default one for another Source's.
+ * @throws UserError when a GitHub Trigger's repository left the list: its request must not be carried out somewhere else.
+ */
+export function workRepository(repositories: readonly Repository[], trigger?: Pick<Trigger, 'source' | 'meta'>): Repository {
+  const repository = trigger?.source === SOURCE ? triggerRepository(repositories, trigger) : repositories[0]
+  if (!repository) throw new UserError('repositoryNotListed')
+  return repository
+}
+/**
+ * The repository a ticket works in, which its accept recorded; one accepted when there was only one works in the first.
+ * Undefined once it left the list, when the ticket may change nothing any more.
+ */
+export const ticketRepository = ({ deployment }: Pick<SourceContext, 'deployment'>, ticket: Pick<Ticket, 'execution'>): Repository | undefined =>
+  repositoryOf(deployment.repositories, ticket.execution?.repository)
 /** True when a branch belongs to the ticket: its last path segment is the ticket's short name, such as `superagent/<name>`. */
 export const ticketBranch = (ticket: Pick<Ticket, 'execution'>, ref: string): boolean =>
   !!ticket.execution?.name && ref.split('/').at(-1) === ticket.execution.name
 const AUTO_MERGE_ON: ThreadFact = { label: { zh: '自动合并', en: 'Auto-merge' }, value: { zh: '已开启', en: 'on' } }
 
-const elsewhere = (ctx: SourceContext, ticket: Ticket, pr: Pull): boolean => ticketRepository(ctx, ticket).key !== (pr.repository ?? FIRST).key
+const elsewhere = (ticket: Ticket, pr: Pull): boolean => (ticket.execution?.repository ?? '') !== (pr.repository ?? FIRST).key
 /**
  * Validates and binds an open PR to a ticket when the PR is either the ticket's origin PR or an agent-authored PR on the ticket's branch, enforcing that one PR binds to at most one open ticket.
  * As a prerequisite, any other PR may be bound too, by several tickets: they only wait for it (see `Follow.prerequisite`).
@@ -77,7 +87,7 @@ export function claimPull(ctx: SourceContext, ticketId: string, pr: Pull, role?:
   const started = source?.source === SOURCE && source.meta.isPr === true && source.threads[0]?.id === id
   const opened = agentPull(pr, ctx.deployment) && ticketBranch(ticket, pr.head.ref)
   const follow = ticket.follows?.find(item => item.thread === `${SOURCE}:${id}`)
-  const prerequisite = role ? role === 'prerequisite' : follow ? !!follow.prerequisite : opened && !started && elsewhere(ctx, ticket, pr)
+  const prerequisite = role ? role === 'prerequisite' : follow ? !!follow.prerequisite : opened && !started && elsewhere(ticket, pr)
   if (!started && !opened && !prerequisite) {
     const { login } = ctx.deployment.github
     return `PR does not belong to this ticket: use the source PR or a PR by ${login} from a branch whose last path segment is DSH_SUPERAGENT_NAME, or pr_role prerequisite to wait for someone else's PR; omit pr_number when no PR exists`
@@ -105,7 +115,7 @@ export async function observePull(ctx: SourceContext, pr: Pull): Promise<boolean
     const id = pullId(pr)
     // A PR the ticket followed until it closed, and that is open again, is followed again.
     const reopened = ticket?.follows?.some(item => item.thread === `${SOURCE}:${id}` && item.closed)
-    if (ticket && (reopened || elsewhere(ctx, ticket, pr)
+    if (ticket && (reopened || elsewhere(ticket, pr)
       || pullsOf(deliverables(ticket), true).every(open => open === id))) claimPull(ctx, ticket.id, pr)
   }
   ctx.threads.describe(`github:${pullId(pr)}`, { facts: { autoMerge: !ended && pr.auto_merge != null ? AUTO_MERGE_ON : null } })
@@ -134,15 +144,16 @@ export function closingBody(body: string | null | undefined, issue: number, repo
   if (new RegExp(`\\b(?:refs?|part of)\\b\\s*:?\\s*${ref}`, 'i').test(text)) return undefined
   return `${text.trimEnd()}${text.trim() ? '\n\n' : ''}Closes ${repository ?? ''}#${issue}`
 }
-/** A prerequisite's body without the closing line `closingBody` gave it while it passed for a deliverable; undefined without one. */
+/** A prerequisite's body whose closing references to the Issue, anywhere in it, became `Part of`; undefined without one. */
 function partialBody(body: string | null | undefined, issue: number, repository?: string): string | undefined {
-  const line = new RegExp(`(^|\\n)Closes (${issueReference(issue, repository)})\\s*$`, 'i')
-  return line.test(body ?? '') ? body!.replace(line, '$1Part of $2') : undefined
+  const closing = new RegExp(`\\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\\b\\s*:?\\s*(${issueReference(issue, repository)})`, 'gi')
+  const text = body ?? '', partial = text.replace(closing, 'Part of $1')
+  return partial === text ? undefined : partial
 }
 /**
  * Links an open PR the agent opened for a ticket to the Issue the ticket started on, by appending `Closes #<issue>` to its
  * description when it lacks a closing reference (see `closingBody`). The merge of a prerequisite must not close the Issue, so
- * that line becomes `Part of #<issue>` there. Idempotent: polled with the ticket's PRs every round.
+ * closing references become `Part of #<issue>` there. Idempotent: polled with the ticket's PRs every round.
  * @returns whether the PR description was changed.
  */
 export async function linkOriginIssue(ctx: SourceContext, pr: Pull, signal?: AbortSignal): Promise<boolean> {

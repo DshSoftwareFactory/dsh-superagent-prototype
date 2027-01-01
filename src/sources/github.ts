@@ -10,11 +10,11 @@ import { branchCiTrigger, ciTrigger, commentTrigger, CommentSchema, githubAddres
 import { githubLink, sendGithub } from './github-channel.ts'
 import type { GithubComment, PullRef } from './github-trigger.ts'
 import { linkOriginIssue, nameThread, observePull, onlyAwaited, pullsOf, readPull, triggerRepository, type Pull } from './github-pull.ts'
-import { ciThreadId, locate, parseThreadId, repositoryOf, shortName, threadId, type Located, type Repository } from './github-repository.ts'
+import { ciThreadId, locate, notListed, parseThreadId, repositoryNamed, repositoryOf, shortName, threadId, type Located, type Repository } from './github-repository.ts'
 import { health, sourceContext, type Health, type SourceContext } from './host.ts'
 import { KV } from '../kv.ts'
 import { cursorAt, pause, POLL_HORIZON_MS, pollThreads as pollEach } from './poll.ts'
-import type { Localized, SourceKind } from './kind.ts'
+import type { Localized, ResolvedScope, SourceKind } from './kind.ts'
 import { z } from 'zod'
 
 export { commentTrigger, type GithubComment } from './github-trigger.ts'
@@ -37,10 +37,12 @@ const GithubConfigSchema = GithubAccountsSchema.extend({ pollSeconds: z.number()
 export type GithubConfig = z.infer<typeof GithubConfigSchema>
 const OBSERVED = { issues: 'observeIssues', pulls: 'observePulls', comments: 'observeComments', ci: 'observeCi' } as const
 type Scope = keyof typeof OBSERVED
-/** Whether the configuration lists the repository a Trigger names; one that names none is of the first repository. */
-const listed = (name: unknown, { repository, repositories }: GithubConfig): boolean => typeof name !== 'string'
-  || [repository, ...repositories.map(row => row.id)].some(item => sameName(item, name))
-const NOT_LISTED = 'The repository is not on the GitHub Source\'s list'
+/**
+ * Whether the repository a record names is on the list, the first one when it names none. Judged by what setup resolved, not by
+ * the configured names, which a rename on GitHub leaves behind.
+ */
+const listed = (key: unknown, resolved: ResolvedScope = {}): boolean => !resolved.repositories || !!repositoryOf(resolved.repositories, key)
+const NOT_LISTED = notListed()
 function scopeOf(meta: Record<string, unknown>): Scope | undefined {
   if (meta.ci === true) return typeof meta.branch === 'string' ? 'ci' : undefined
   if (meta.kind === 'issue') return 'issues'
@@ -71,21 +73,20 @@ export const githubKind: SourceKind<GithubConfig> = {
     { key: 'observeCi', type: 'switch', label: { zh: '接收默认分支的 CI', en: 'Receive the default branch\'s CI' },
       hint: { zh: '打开后，默认分支的 CI 失败和恢复会收到，由策略的接收表决定是否成为候选。', en: 'Failures of the default branch\'s CI, and its recovery, are received, and the Policy\'s admission table decides whether they become candidates.' } }],
   // What the Source observes across the repository it receives in full; elsewhere, only what addresses the agent.
-  scope: ({ meta }, config) => {
-    if (!listed(meta.repository, config)) return { listened: false, reason: 'repository_not_watched' }
+  scope: ({ meta }, config, resolved) => {
+    if (!listed(meta.repository, resolved)) return { listened: false, reason: 'repository_not_watched' }
     const row = scopeOf(meta)
     return { listened: true, observed: row !== undefined && config[OBSERVED[row]], ...row ? { row } : {} }
   },
   health: ['github'],
-  channel: { send: sendGithub, link: githubLink, allowed: (address, config) => listed(address.repository, config) },
+  channel: { send: sendGithub, link: githubLink, allowed: (address, _config, resolved) => listed(address.repository, resolved) },
   threadContext: githubThreadContext,
   // `#12` names an Issue or PR of the repository it was written in, or, in a search, of each one; `owner/name#12` and a page name their own.
   find: (query, { repositories = [], trigger } = {}) => {
     const exact = /^([\w.-]+\/[\w.-]+)#([1-9]\d*)$/.exec(query.trim()) ?? /github\.com\/([^/]+\/[^/]+)\/(?:pull|issues)\/(\d+)/.exec(query)
     const number = Number(exact?.[2] ?? /^#?(\d+)$/.exec(query.trim())?.[1])
     if (!number) return { threads: [], terms: [] }
-    const own = triggerRepository(repositories, trigger)
-    const named = exact ? [repositoryOf(repositories, exact[1])] : own ? [own] : repositories
+    const named = exact ? [repositoryNamed(repositories, exact[1]!)] : trigger?.source === SOURCE ? [triggerRepository(repositories, trigger)] : repositories
     // Without a list, as before setup, a number is looked up as the first repository's.
     const ids = repositories.length ? named.flatMap(item => item ? [threadId(item, number)] : []) : [String(number)]
     return { threads: ids.map(id => `${SOURCE}:${id}`), terms: [] }
@@ -126,9 +127,10 @@ export const githubKind: SourceKind<GithubConfig> = {
       { key: 'DSH_SUPERAGENT_GITHUB_PR_HEAD', description: { zh: '接下工单的 PR 的 head 引用 refs/pull/<编号>/head；不是 PR 时为空', en: 'Head ref refs/pull/<number>/head of the PR that started the ticket; empty when it was not a PR' } },
     ],
     values: ({ deployment, trigger, repository }) => {
+      // A ticket's repository that left the list keeps its key for a name; no worker starts there (see `DshExecutor`).
+      const name = repository === undefined ? deployment.repository : repositoryOf(deployment.repositories, repository)?.name ?? repository
       const origin = triggerRepository(deployment.repositories, trigger)
-      const name = repository ?? origin?.name ?? deployment.repository
-      const number = origin && sameName(origin.name, name) ? Number(trigger!.meta.number) || 0 : 0
+      const number = origin && (repository === undefined || origin.key === repository) ? Number(trigger!.meta.number) || 0 : 0
       return { DSH_SUPERAGENT_GITHUB_REPOSITORY: name, DSH_SUPERAGENT_GITHUB_REPOSITORIES: deployment.repositories.map(item => item.name).join(' '), DSH_SUPERAGENT_GITHUB_ACCOUNT: deployment.github.login, DSH_SUPERAGENT_GITHUB_COMMIT_EMAIL: deployment.github.noreply, DSH_SUPERAGENT_GITHUB_NUMBER: number ? String(number) : '',
         DSH_SUPERAGENT_GITHUB_PR_HEAD: number && trigger?.meta.isPr === true ? `refs/pull/${number}/head` : '' }
     },
@@ -393,7 +395,7 @@ async function pollNotifications(ctx: SourceContext, round: Round): Promise<{ co
   // Failed items from the previous round run first, followed by newly notified items in chronological order; each is read once.
   const items = new Map(Object.entries(retries))
   for (const notification of notifications.reverse()) {
-    const repository = repositoryOf(repositories, notification.repository.full_name)
+    const repository = repositoryNamed(repositories, notification.repository.full_name)
     const address = repository && githubAddress(notification.subject.url ?? '', repository.name)
     if (!address || address.discussion) continue
     const { pr } = address, id = threadId(repository, address.number)

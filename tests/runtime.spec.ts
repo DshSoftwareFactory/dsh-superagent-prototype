@@ -35,6 +35,7 @@ import { credentialHelper, workerGitConfig } from '../src/infra/environment.ts'
 import { SetupError } from '../src/setup.ts'
 import { overview } from '../src/app/views/overview.ts'
 import { ticketCard } from '../src/app/cards.ts'
+import { candidateCard } from '../src/app/links.ts'
 import { preview, readable } from '../src/app/views/text.ts'
 import { decisionList, search, threadDetail, threadList } from '../src/app/views/threads.ts'
 import { executorLoad, ticketDetail, ticketList } from '../src/app/views/tickets.ts'
@@ -1003,6 +1004,12 @@ describe('with several repositories', () => {
     await expect(route({ ...accept, repository: 'acme/secret' })).rejects.toThrow('not on the GitHub Source\'s list')
     const { ticket } = await route({ ...accept, repository: 'Acme/Always-On' }) as { ticket: { ticket_id: string } }
     expect(environment(ticket.ticket_id)).toMatchObject({ DSH_SUPERAGENT_GITHUB_REPOSITORY: ALWAYS_ON, DSH_SUPERAGENT_GITHUB_NUMBER: '' })
+    // The first repository has no key of its own in records; named, it still goes before the default one.
+    await list(ALWAYS_ON, 'acme/widgets')
+    const other = feishu('8', '@bot fix widgets')
+    await receive(other)
+    const placed = await route({ ...accept, trigger_id: other.id, repository: 'acme/widgets' }) as { ticket: { ticket_id: string } }
+    expect(environment(placed.ticket.ticket_id)).toMatchObject({ DSH_SUPERAGENT_GITHUB_REPOSITORY: 'acme/widgets' })
   })
   it('prepares the same repository one Ticket after another, and different ones side by side', async () => {
     await several()
@@ -1011,12 +1018,84 @@ describe('with several repositories', () => {
     const ends = new Map<string, () => void>(), started: string[] = []
     vi.spyOn(executor, 'runPrepare').mockImplementation(({ id }) => new Promise(resolve => { started.push(id); ends.set(id, resolve) }))
     const prepare = (id: string, repository: string) => executor.prepareDirectory({ id, execution: { repository } })
-    const all = [prepare('a', ALWAYS_ON), prepare('b', 'Acme/Always-On'), prepare('c', 'acme/widgets')]
+    const all = [prepare('a', ALWAYS_ON), prepare('b', ALWAYS_ON), prepare('c', '')]
     await vi.waitFor(() => expect(started.sort()).toEqual(['a', 'c']))
     ends.get('a')!()
     await vi.waitFor(() => expect(started).toContain('b'))
     ends.get('b')!(); ends.get('c')!()
     await Promise.all(all)
+  })
+  const list = async (repository: string, ...others: string[]) => {
+    answers[`${AGENT()} api repos/${repository} --jq {id: .id, name: .full_name, push: .permissions.push, archived: .archived}`] ??= '{}'
+    await restart({}, { github: { repository, repositories: others.map(id => ({ id })) } })
+    await runtime.ready
+    runtime.sources.register(feishuKind); runtime.sources.register(githubKind)
+    await runtime.idle()
+  }
+  it('starts no work on a request whose repository left the list, rather than in another one', async () => {
+    await several()
+    const request = commentTrigger({ id: 2, body: '@agent-bot fix the login page', user: { login: 'alice' }, html_url: `https://github.com/${ALWAYS_ON}/pull/7#issuecomment-2`,
+      created_at: '2026-09-09T00:01:00Z' }, { repository: runtime.deployment.repositories[1]!, number: 7, isPr: true }, 'conversation', 'agent-bot')
+    await receive(request)
+    const before = runtime.store.tickets.list().length
+    await list('acme/widgets')
+    await expect(route({ kind: 'accept', trigger_id: request.id, title: 'Fix', worktree_name: 'fix-login', acknowledgement: 'On it' })).rejects.toThrow('no longer on the GitHub Source\'s list')
+    expect(runtime.store.tickets.list()).toHaveLength(before)
+  })
+  it('lets no worker go on in a repository that left the list, the first one included, whatever wakes its ticket', async () => {
+    const { trigger, ticket, sessionId } = await acceptedTicket()
+    await runtime.idle()
+    await runTool(sessionId, 'orchestrator_report', { state: 'ready', summary: 'done' })
+    await several()
+    await list(ALWAYS_ON)
+    deliveries.mockClear()
+    // The chat is still listened to, so its message resumes the ticket.
+    await receive(feishu('9', 'one more thing', { root_id: 'om_1' }))
+    expect(trigger.id).toBeTruthy()
+    await vi.waitFor(() => expect(runtime.store.tickets.get(ticket.id)!.assignments.at(-1)!.report).toMatchObject({ state: 'failed', summary: expect.stringContaining('not on the GitHub Source\'s list') }))
+    expect(relays(sessionId)).toEqual([])
+  })
+  it('delivers nothing to a waiting worker whose repository left the list, and does once it is listed again', async () => {
+    const { ticket, sessionId } = await acceptedTicket()
+    await runtime.idle()
+    await runTool(sessionId, 'orchestrator_report', { state: 'blocked', summary: 'needs an answer' })
+    await several()
+    await list(ALWAYS_ON)
+    deliveries.mockClear()
+    await receive(feishu('9', 'go on', { root_id: 'om_1' }))
+    await vi.waitFor(() => expect(runtime.store.tickets.get(ticket.id)!.delivery?.error).toContain('not on the GitHub Source\'s list'))
+    expect(relays(sessionId)).toEqual([])
+    await list(ALWAYS_ON, 'acme/widgets')
+    await vi.waitFor(() => expect(relays(sessionId)).not.toEqual([]), { timeout: 4000 })
+  })
+  it('keeps a ticket from before the list in the first repository when another one becomes the default', async () => {
+    const { ticket, sessionId } = await acceptedTicket()
+    await runtime.idle()
+    const { repository: _repository, ...execution } = runtime.store.tickets.get(ticket.id)!.execution!
+    runtime.store.tickets.save({ ...runtime.store.tickets.get(ticket.id)!, execution })
+    await several()
+    await list(ALWAYS_ON, 'acme/widgets')
+    expect(runtime.deployment.repository).toBe(ALWAYS_ON)
+    expect(environment(ticket.id)).toMatchObject({ DSH_SUPERAGENT_GITHUB_REPOSITORY: 'acme/widgets' })
+    vi.mocked(Commands.prototype.gh).mockImplementation(async () => ({ state: 'open', user: { login: 'agent-bot' }, html_url: 'https://github.com/acme/widgets/pull/12',
+      head: { ref: `agent/${ticket.execution!.name}`, sha: 'abc', repo: { full_name: 'acme/widgets' } } }))
+    expect(await runTool(sessionId, 'orchestrator_report', { state: 'progress', summary: 'opened', pr_number: 12 })).toMatchObject({ pull_request: { number: 12, role: 'deliverable' } })
+    expect(runtime.store.tickets.get(ticket.id)!.follows).toEqual([{ thread: 'github:12', own: true }])
+  })
+  it('lets a worker stop waiting for a PR by the repository name GitHub gives', async () => {
+    answers[ORIGIN] = `https://github.com/${ALWAYS_ON}.git\n`
+    const { ticket, sessionId } = await several()
+    await runtime.idle()
+    runtime.engine.bindThread(ticket.id, { source: 'github', id: `${ALWAYS_ON}#15` }, false, true)
+    expect(await runTool(sessionId, 'orchestrator_thread_unrelated', { thread: 'github:Acme/Always-On#15', reason: 'not needed' })).toEqual({ removed: true, thread: `github:${ALWAYS_ON}#15` })
+    expect(runtime.store.tickets.get(ticket.id)).not.toHaveProperty('follows')
+  })
+  it('builds the card of a message with a very long word at once', async () => {
+    await receive(feishu('8', `@bot ${'a'.repeat(65_000)}`))
+    const started = performance.now()
+    const { store, commands, sources, lifetime } = runtime
+    await candidateCard({ store, commands, sources, lifetime, links: new TextCache(1000) }, runtime.engine.candidate(feishu('8', '').id)!)
+    expect(performance.now() - started).toBeLessThan(1000)
   })
   it('fails a ticket whose prepare command checked out another repository, before its worker could push there', async () => {
     answers[ORIGIN] = 'git@github.com:acme/widgets.git\n'

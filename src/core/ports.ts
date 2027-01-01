@@ -44,7 +44,7 @@ export type AssessmentOutcome =
   | { kind: 'unavailable'; reason: string | Reason; audit?: Record<string, unknown> }
   /**
    * An accept: `rules` the assessment matched, `name` the ticket's requested short name, `note` a routing note for its worker, and
-   * `repository` the one it works in when that is not where its request came from.
+   * `repository` the key of the one it works in when that is not where its request came from.
    */
   | { kind: 'accept'; title: string; scope: string; reason: string | Reason; acknowledgement?: string; rules?: string[]; audit?: Record<string, unknown>;
     name?: string; note?: string; repository?: string }

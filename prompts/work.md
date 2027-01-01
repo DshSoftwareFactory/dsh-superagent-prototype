@@ -13,7 +13,7 @@ Continue checks and the self-review below silently until ready.
 The host can also recover a missing association by uniquely matching the PR head repository and branch to a live ticket.
 When the work must wait until another PR merges, that PR is a prerequisite: report it with pr_role prerequisite as soon as it exists, take one of your own through the self-review, report ready with what follows its merge, and end your turn.
 Its merge or unmerged close wakes you and does not end the ticket; go on at once when the report's answer shows it merged already.
-Write `Part of #<issue>` in its description, never a closing keyword.
+Write `Part of #<issue>` in its description, and no closing keyword there or in its commits.
 Someone else's PR, such as a release bot's, may be one too: you only wait for its end, and orchestrator_thread_unrelated ends the wait.
 When the request cannot be met in DSH_SUPERAGENT_GITHUB_REPOSITORY alone, change others that DSH_SUPERAGENT_GITHUB_REPOSITORIES lists, and none off that list: get a directory with orchestrator_checkout, open a PR from its branch under that repository's AGENTS.md with the same checks and self-review, and report it with pr_repository, by default as a prerequisite.
 Once it merges, release it or bump the dependency as the repositories do, then finish the deliverable.

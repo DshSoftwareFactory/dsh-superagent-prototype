@@ -7,7 +7,7 @@ import { allowedSender } from '../policy.ts'
 import { batchOf, inputMessage, triggerMessage, workerSessionId } from '../executor/dsh.ts'
 import { ticketRepository } from '../sources/github-pull.ts'
 import { readGithub } from '../sources/github-read.ts'
-import type { Repository } from '../sources/github-repository.ts'
+import { notListed, type Repository } from '../sources/github-repository.ts'
 import { feishuReferences, feishuRead } from '../sources/feishu-read.ts'
 import { feishuRef } from '../sources/feishu.ts'
 import { feishuParent } from '../sources/feishu-trigger.ts'
@@ -110,7 +110,10 @@ const trigger = (host: ResourceHost, id: string, ticketId?: string): Trigger => 
 /** The repository a worker's ticket works in, which decides what a GitHub resource without a repository may mean. */
 function workerRepository(host: ResourceHost, ticketId?: string): Repository | undefined {
   const ticket = ticketId ? host.store.tickets.get(ticketId) : undefined
-  return ticket && ticketRepository({ deployment: host.commands.deployment, triggers: host.store.triggers }, ticket)
+  if (!ticket) return undefined
+  const repository = ticketRepository({ deployment: host.commands.deployment }, ticket)
+  if (!repository) throw new Error(notListed('This ticket\'s repository'))
+  return repository
 }
 /** Fetch and cache a source resource on offset 0, serving subsequent offsets from the session cache. */
 async function sourcePage(read: Read, source: 'Feishu' | 'Slack' | 'GitHub', fetch: () => Promise<unknown>) {

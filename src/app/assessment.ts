@@ -8,8 +8,8 @@ import { checkedImText } from '../infra/text.ts'
 import type { Commands } from '../infra/commands.ts'
 import type { Deployment } from '../deployment.ts'
 import { admissionContext } from '../sources/admission-context.ts'
-import { triggerRepository } from '../sources/github-pull.ts'
-import { repositoryOf } from '../sources/github-repository.ts'
+import { workRepository } from '../sources/github-pull.ts'
+import { notListed, repositoryMeant } from '../sources/github-repository.ts'
 import { readRepositoryPath } from '../sources/github-read.ts'
 import type { TriggerContext } from '../sources/kind.ts'
 import { relatedTickets } from './cards.ts'
@@ -267,8 +267,8 @@ export class MasterAssessor implements Assessor {
         body = JSON.stringify({ images: references, next_read: next, ...result.body })
       }
       else {
-        const named = read.repository ?? triggerRepository(this.host.deployment.repositories, trigger)?.name
-        body = await readRepositoryPath(named ? commands.for(named) : commands, read.path!, read.resource === 'directory' ? 'directory' : 'file')
+        const named = read.repository ?? workRepository(this.host.deployment.repositories, trigger).name
+        body = await readRepositoryPath(commands.for(named), read.path!, read.resource === 'directory' ? 'directory' : 'file')
       }
       snapshots.set(cacheKey, body)
       return textPage(read.resource, body, read.offset, 4000)
@@ -277,9 +277,9 @@ export class MasterAssessor implements Assessor {
   async decide(triggerId: string, result: z.infer<typeof AssessmentSchema>, signal?: AbortSignal): Promise<{ state: string; ticket_id?: string; reason: string }> {
     const { candidate } = this.evalFor(triggerId)
     signal?.throwIfAborted()
-    const repository = result.repository ? repositoryOf(this.host.deployment.repositories, result.repository)?.name : undefined
-    if (result.repository && !repository) throw new Error(`${result.repository} is not on the GitHub Source's list, so no ticket can work there`)
-    let outcome: AssessmentOutcome = assessmentOutcome({ ...result, repository }, this.host.settings(), candidate.strength)
+    const repository = result.repository ? repositoryMeant(this.host.deployment.repositories, result.repository) : undefined
+    if (result.repository && !repository) throw new Error(`${notListed(result.repository)}, so no ticket can work there`)
+    let outcome: AssessmentOutcome = assessmentOutcome({ ...result, repository: repository?.key }, this.host.settings(), candidate.strength)
     if (outcome.kind === 'accept' && outcome.acknowledgement) outcome = { ...outcome, acknowledgement: checkedImText(outcome.acknowledgement) }
     const decision = this.host.engine.decide(triggerId, { ...outcome, evalId: candidate.evalId })
     return { state: decision.kind, ...(decision.ticketId ? { ticket_id: decision.ticketId } : {}), reason: reasonText(decision.reason) }

@@ -21,8 +21,8 @@ export const FIRST: Repository = { name: '', key: '' }
 export const threadId = (repository: Pick<Repository, 'key'>, number: number): string => repository.key ? `${repository.key}#${number}` : String(number)
 /** A branch name holds no colon, so the repository's key cannot be mistaken for a part of it. */
 export const ciThreadId = (repository: Pick<Repository, 'key'>, branch: string): string => `ci:${repository.key ? `${repository.key}:` : ''}${branch}`
-/** The name to record beside a number; the first repository's goes without, as it did when it was the only one. */
-export const recorded = (repository: Repository): { repository?: string } => repository.key ? { repository: repository.name } : {}
+/** What to record beside a number, the key; the first repository's goes without, as it did when it was the only one. */
+export const recorded = (repository: Repository): { repository?: string } => repository.key ? { repository: repository.key } : {}
 /** An Issue or pull request as people read it, such as `#12` or `always-on#12`. */
 export const shortName = (repository: Repository, number: number): string => `${repository.key ? repository.name.split('/').at(-1) : ''}#${number}`
 
@@ -31,9 +31,16 @@ export function parseThreadId(id: string): { key: string; number: number } | und
   const match = /^(?:([^\s/#]+\/[^\s/#]+)#)?([1-9]\d*)$/.exec(id)
   return match ? { key: match[1] ?? '', number: Number(match[2]) } : undefined
 }
-/** The repository a recorded name stands for (see `recorded`); undefined once it left the list. */
-export const repositoryOf = (repositories: readonly Repository[], name?: unknown): Repository | undefined => typeof name === 'string' && name
-  ? repositories.find(item => sameName(item.name, name)) ?? repositories.find(item => item.key === name.toLowerCase()) : repositories.find(item => !item.key)
+/** The repository a record is of (see `recorded`), the first one when it names none; undefined once it left the list. */
+export const repositoryOf = (repositories: readonly Repository[], key?: unknown): Repository | undefined =>
+  repositories.find(item => item.key === (typeof key === 'string' ? key : ''))
+/** The repository GitHub calls `name` now. A key is no name: after a rename another repository may have taken the old one. */
+export const repositoryNamed = (repositories: readonly Repository[], name: string): Repository | undefined =>
+  repositories.find(item => sameName(item.name, name))
+/** The repository a model or a person means, by its name or, as Thread keys and cards give it, its key. */
+export const repositoryMeant = (repositories: readonly Repository[], text: string): Repository | undefined => text
+  ? repositoryNamed(repositories, text) ?? repositoryOf(repositories, text.toLowerCase()) : undefined
+export const notListed = (what = 'The repository'): string => `${what} is not on the GitHub Source's list`
 /** The Issue or pull request of a Thread; undefined when its repository is not on the list. */
 export function locate(repositories: readonly Repository[], id: string): Located | undefined {
   const parsed = parseThreadId(id)
@@ -48,11 +55,12 @@ export function locate(repositories: readonly Repository[], id: string): Located
 export function referenced(repositories: readonly Repository[], reference: string, home?: Repository): Located {
   const parsed = parseThreadId(reference)
   if (!parsed) throw new Error('Name an Issue or pull request by its number, or as <owner>/<name>#<number>')
-  const repository = repositoryOf(repositories, parsed.key)
+  // A Thread key holds the repository's key, which goes before a name another one may have taken since.
+  const repository = repositoryOf(repositories, parsed.key.toLowerCase()) ?? repositoryNamed(repositories, parsed.key)
   if (!parsed.key && home?.key) {
     throw new Error(`#${parsed.number} is ambiguous here: write ${home.name}#${parsed.number}${repository ? ` or ${repository.name}#${parsed.number}` : ''}`)
   }
-  if (!repository) throw new Error(`${parsed.key || 'The first repository'} is not on the GitHub Source's list: ${repositories.map(item => item.name).join(', ')}`)
+  if (!repository) throw new Error(`${notListed(parsed.key || 'The first repository')}: ${repositories.map(item => item.name).join(', ')}`)
   return { repository, number: parsed.number, id: threadId(repository, parsed.number) }
 }
 /**
