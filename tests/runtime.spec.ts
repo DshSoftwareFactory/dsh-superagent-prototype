@@ -23,6 +23,7 @@ import { SettingsSchema, policyVersion, type SettingsOrigin } from '../src/polic
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { feishuKind } from '../src/sources/feishu.ts'
 import { githubKind, pollRound } from '../src/sources/github.ts'
+import type { Repository } from '../src/sources/github-repository.ts'
 import { CliError, Commands } from '../src/infra/commands.ts'
 import { UserError, key, runningAssignment, said, threadKey, waitsForPerson, type Trigger } from '../src/core/index.ts'
 import { feishuTrigger } from '../src/sources/feishu.ts'
@@ -961,6 +962,47 @@ describe('with several repositories', () => {
     await expect(runTool(sessionId, 'orchestrator_thread_follow', { thread: 'github:7', reason: 'x' })).rejects.toThrow(`write ${ALWAYS_ON}#7`)
     expect(await runTool(sessionId, 'orchestrator_thread_follow', { thread: 'github:Acme/Always-On#7', reason: 'x' })).toMatchObject({ thread: `github:${ALWAYS_ON}#7` })
     await expect(runTool(sessionId, 'orchestrator_read', { resource: 'github/pulls/7' })).rejects.toThrow(`github/${ALWAYS_ON}/pulls/7`)
+  })
+  it('carries one ticket through a prerequisite in another repository and back', async () => {
+    answers[ORIGIN] = `https://github.com/${ALWAYS_ON}.git\n`
+    const { ticket, sessionId } = await several()
+    await runtime.idle()
+    runtime.store.saveBlock('executor', { ...runtime.store.settings(), executor: { ...runtime.store.settings().executor, prepare: 'prepare it' } })
+    answers[ORIGIN] = 'https://github.com/acme/widgets.git\n'
+    subprocess.spawn.mockClear()
+    const directory = `${ticket.execution!.directory}.repos/acme/widgets`
+    const checkout = () => runTool(sessionId, 'orchestrator_checkout', { repository: 'Acme/Widgets' })
+    expect(await Promise.all([checkout(), checkout()])).toEqual([{ repository: 'acme/widgets', directory }, { repository: 'acme/widgets', directory }])
+    const prepared = subprocess.spawn.mock.calls.map(([spec]) => spec as { argv: string[]; env?: Record<string, string> }).filter(spec => spec.argv[0] === 'sh')
+    expect(prepared).toHaveLength(1)
+    expect(prepared[0]!.env).toMatchObject({ DSH_SUPERAGENT_GITHUB_REPOSITORY: 'acme/widgets', DSH_SUPERAGENT_DIR: directory, DSH_SUPERAGENT_NAME: ticket.execution!.name,
+      DSH_SUPERAGENT_GITHUB_NUMBER: '', DSH_SUPERAGENT_GITHUB_PR_HEAD: '' })
+    subprocess.spawn.mockClear()
+    expect(await runTool(sessionId, 'orchestrator_checkout', { repository: ALWAYS_ON })).toEqual({ repository: ALWAYS_ON, directory: ticket.execution!.directory })
+    await expect(runTool(sessionId, 'orchestrator_checkout', { repository: 'acme/secret' })).rejects.toThrow('this ticket cannot change it')
+
+    const [widgets, alwaysOn] = runtime.deployment.repositories as [Repository, Repository]
+    const merged = (repository: Repository, number: number, login: string) => ({ repository, number, state: 'closed', merged: true, merged_at: new Date().toISOString(),
+      html_url: `https://github.com/${repository.name}/pull/${number}`, user: { login }, head: { sha: 'abc', ref: 'x', repo: { full_name: repository.name } } })
+    await runTool(sessionId, 'orchestrator_report', { state: 'ready', summary: 'needs review', pr_number: 15, pr_repository: 'acme/widgets' })
+    await observePull(runtime.context(githubKind), merged(widgets, 15, 'agent-bot'))
+    await vi.waitFor(() => expect(relays(sessionId)).toContainEqual({ text: expect.stringContaining('The prerequisite github:15 merged.') }))
+    expect(runtime.store.tickets.get(ticket.id)).not.toHaveProperty('ended')
+    // The PR the ticket started from, opened by a person, is what it delivers.
+    expect(await runTool(sessionId, 'orchestrator_report', { state: 'ready', summary: 'bumped', pr_number: 42 }))
+      .toMatchObject({ pull_request: { number: 42, role: 'deliverable', state: 'open' } })
+    await observePull(runtime.context(githubKind), merged(alwaysOn, 42, 'alice'))
+    expect(runtime.store.tickets.get(ticket.id)).toMatchObject({ ended: { outcome: 'merged' } })
+    await expect(checkout()).rejects.toThrow()
+  })
+  it('places a ticket in the repository the main Session names, and refuses one off the list', async () => {
+    await several()
+    const trigger = feishu('7', '@bot fix always-on')
+    await receive(trigger)
+    const accept = { kind: 'accept', trigger_id: trigger.id, title: 'Fix', worktree_name: 'fix-it', acknowledgement: '收到。' }
+    await expect(route({ ...accept, repository: 'acme/secret' })).rejects.toThrow('not on the GitHub Source\'s list')
+    const { ticket } = await route({ ...accept, repository: 'Acme/Always-On' }) as { ticket: { ticket_id: string } }
+    expect(environment(ticket.ticket_id)).toMatchObject({ DSH_SUPERAGENT_GITHUB_REPOSITORY: ALWAYS_ON, DSH_SUPERAGENT_GITHUB_NUMBER: '' })
   })
   it('prepares the same repository one Ticket after another, and different ones side by side', async () => {
     await several()

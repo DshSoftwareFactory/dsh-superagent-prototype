@@ -4,7 +4,7 @@ import type { SessionId } from '@deepseek-ai/dsh-session'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { mkdir, rmdir, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
-import { key, latestAssignment, latestReport, liveTicket, readInput, runningAssignment, threadKey, waitsForPerson } from '../core/index.ts'
+import { UserError, key, latestAssignment, latestReport, liveTicket, readInput, runningAssignment, threadKey, waitsForPerson } from '../core/index.ts'
 import type { AssessmentOutcome, Assignment, EngineForExecutor, Execution, Executor, Mandate, PolicyEffect, Ticket, TicketInput, Trigger }
   from '../core/index.ts'
 import type { Machine } from '../deployment.ts'
@@ -97,7 +97,8 @@ export const sourceTrigger = (host: { store: Pick<Store, 'triggers'> }, ticket: 
 export function mandateInstructions(mandate: Pick<Mandate, 'strength'>): string {
   return mandate.strength === 'inferred' ? 'This ticket has limited proactive authorization. Independently verify that it is a small change '
     + 'internal to one module within the accepted rule scope. If it requires public-interface or behavior changes, new interaction, product '
-    + 'decisions or clarification, stop and report dropped; do not expand scope.' : ''
+    + 'decisions or clarification, stop and report dropped; do not expand scope. A prerequisite it needs in another watched repository is '
+    + 'held to the same limits there.' : ''
 }
 /** Builds a newly accepted ticket's Execution metadata: its worktree name, workspace directory, and assignment text. */
 export function ticketExecution(ticket: Ticket, outcome: Extract<AssessmentOutcome, { kind: 'accept' }>, settings: Settings,
@@ -113,7 +114,7 @@ export function ticketExecution(ticket: Ticket, outcome: Extract<AssessmentOutco
   const assignment = ticket.mandate.strength === 'inferred' && ruleIds
     ? `Proactively accepted under ${ruleIds.join(', ')}. Scope: ${outcome.scope}.${precedence}${note}`
     : note.trim()
-  return { name, directory: join(executionRoot(settings, stateDir), name), assignment, repository }
+  return { name, directory: join(executionRoot(settings, stateDir), name), assignment, repository: outcome.repository ?? repository }
 }
 /** Character limits for inline assignment and trigger text in worker messages; longer text is read via its resource. */
 const ASSIGNMENT_CHARS = 1500, TRIGGER_CHARS = 600
@@ -240,6 +241,8 @@ export class DshExecutor implements Executor {
   private readonly personal = new Map<string, string>()
   /** The last prepare command queued for each repository, which the next one for it waits for (see `prepareDirectory`). */
   private readonly prepares = new Map<string, Promise<void>>()
+  /** The checkouts of further repositories being prepared, by directory, which a repeated request waits for. */
+  private readonly checkouts = new Map<string, Promise<void>>()
   /** The timers of workers that go on after a passing failure, which dispose clears. */
   private readonly timers = new Set<ReturnType<typeof setTimeout>>()
   /** Registers the `launch` and `delivery` effect handlers; both are held (concurrency limit 0) while processing is paused. */
@@ -288,6 +291,32 @@ export class DshExecutor implements Executor {
       })
     await mkdir(directory, { recursive: true })
     await verifyDirectory(directory, this.host.context.subprocess, this.host.lifetime)
+  }
+  /**
+   * Prepares a directory for another repository of an open ticket's work, beside the ticket's own (`<directory>.repos/<owner>/<name>`),
+   * with the same prepare command and checks: its variables name that repository and directory. One that exists is kept as it is.
+   * @returns the directory, or the ticket's own for its own repository.
+   * @throws UserError when the ticket is unknown or has ended.
+   * @throws PrepareFailed when the command fails or checks out another repository.
+   */
+  async checkout(ticketId: string, repository: string): Promise<string> {
+    const ticket = this.host.store.tickets.get(ticketId)
+    if (!ticket?.execution) throw new UserError('unknownTicket')
+    if (!liveTicket(ticket)) throw new UserError('ticketEnded')
+    const { execution } = ticket
+    if (sameName(execution.repository ?? this.host.repository(sourceTrigger(this.host, ticket)), repository)) return execution.directory
+    const directory = join(`${execution.directory}.repos`, ...repository.split('/'))
+    let preparing = this.checkouts.get(directory)
+    if (!preparing) {
+      const prepare = async () => {
+        if (!await stat(directory).then(() => true, () => false)) await this.prepareDirectory({ ...ticket, execution: { ...execution, directory, repository } })
+        await this.verifyRepository(directory, repository)
+      }
+      preparing = prepare().finally(() => { this.checkouts.delete(directory) })
+      this.checkouts.set(directory, preparing)
+    }
+    await preparing
+    return directory
   }
   /**
    * Refuses a directory that holds another repository than it should: a prepare command written for one repository checks that

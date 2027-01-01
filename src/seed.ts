@@ -83,6 +83,7 @@ export type SeedFile = z.infer<typeof SeedFileSchema>
 /** Declarative environment variables that customize a freshly seeded database. */
 export const SEED_ENV_KEYS = [
   'DSH_SUPERAGENT_GITHUB_REPOSITORY',
+  'DSH_SUPERAGENT_GITHUB_REPOSITORIES',
   'DSH_SUPERAGENT_GITHUB_CLI',
   'DSH_SUPERAGENT_GITHUB_ENABLED',
   'DSH_SUPERAGENT_GITHUB_ALLOWED',
@@ -134,6 +135,24 @@ export function defaultPrepareCommand(repoDir: string): string {
   return [
     `git -C ${dir} fetch --no-tags "https://github.com/$DSH_SUPERAGENT_GITHUB_REPOSITORY.git" "\${DSH_SUPERAGENT_GITHUB_PR_HEAD:-HEAD}:refs/dsh-superagent/$DSH_SUPERAGENT_TICKET" &&`,
     `git -C ${dir} worktree add -b "${DEFAULT_BRANCH_PREFIX}/$DSH_SUPERAGENT_NAME" "$DSH_SUPERAGENT_DIR" "refs/dsh-superagent/$DSH_SUPERAGENT_TICKET"`,
+  ].join('\n')
+}
+
+/** Where `severalPrepareCommand` keeps its clones, below the workspace, beside the Ticket directories. */
+const DEFAULT_CLONES_NAME = '.superagent-repos'
+/**
+ * Build the prepare command for several repositories: the default one's Tickets use its clone at `repoDir`, as with one
+ * repository, and each other repository is cloned below `root` when a Ticket first needs it. The Executor runs the commands
+ * for one repository one after another, so the clone needs no lock.
+ */
+export function severalPrepareCommand(repository: string, repoDir: string, root: string): string {
+  const name = '$DSH_SUPERAGENT_GITHUB_REPOSITORY', ref = 'refs/dsh-superagent/$DSH_SUPERAGENT_TICKET'
+  return [
+    `url="https://github.com/${name}.git"`,
+    `case "${name}" in ${shellQuote(repository)}) repo=${shellQuote(repoDir)} ;; *) repo=${shellQuote(root)}/"${name}" ;; esac`,
+    '{ [ -e "$repo/.git" ] || git clone -q --no-checkout "$url" "$repo"; } &&',
+    `git -C "$repo" fetch --no-tags "$url" "\${DSH_SUPERAGENT_GITHUB_PR_HEAD:-HEAD}:${ref}" &&`,
+    `git -C "$repo" worktree add -b "${DEFAULT_BRANCH_PREFIX}/$DSH_SUPERAGENT_NAME" "$DSH_SUPERAGENT_DIR" "${ref}"`,
   ].join('\n')
 }
 
@@ -264,6 +283,8 @@ export function resolveSeedPlan(options: {
   }
   const envRepo = readEnv(env, 'DSH_SUPERAGENT_GITHUB_REPOSITORY')
   if (envRepo !== undefined) githubConfigRaw.repository = envRepo
+  const envRepos = parseCsv(readEnv(env, 'DSH_SUPERAGENT_GITHUB_REPOSITORIES'))
+  if (envRepos !== undefined) githubConfigRaw.repositories = envRepos.map(id => ({ id }))
   const envCli = readEnv(env, 'DSH_SUPERAGENT_GITHUB_CLI')
   if (envCli !== undefined) githubConfigRaw.cli = envCli
   const envObserveIssues = parseBool(readEnv(env, 'DSH_SUPERAGENT_GITHUB_OBSERVE_ISSUES'), 'DSH_SUPERAGENT_GITHUB_OBSERVE_ISSUES')
@@ -373,11 +394,13 @@ export function resolveSeedPlan(options: {
   const envMaxSelfReviewRounds = parseIntEnv(readEnv(env, 'DSH_SUPERAGENT_MAX_SELF_REVIEW_ROUNDS'), 'DSH_SUPERAGENT_MAX_SELF_REVIEW_ROUNDS')
   const envPrepare = env.DSH_SUPERAGENT_PREPARE_COMMAND
   const envBlocked = readEnv(env, 'DSH_SUPERAGENT_BLOCKED_COMMANDS')
+  const defaultPrepare = validatedGithubConfig.repositories.length
+    ? severalPrepareCommand(repository, repoDir, join(workspaceRoot, DEFAULT_CLONES_NAME)) : defaultPrepareCommand(repoDir)
   const prepare = envPrepare !== undefined && envPrepare.trim() !== ''
     ? envPrepare
     : seed?.executor?.prepare !== undefined
       ? seed.executor.prepare
-      : (repository && repoDir ? defaultPrepareCommand(repoDir) : '')
+      : (repository && repoDir ? defaultPrepare : '')
   const blockedCommands = envBlocked !== undefined
     ? envBlocked.split(/[\s,]+/).filter(Boolean)
     : seed?.executor?.blockedCommands

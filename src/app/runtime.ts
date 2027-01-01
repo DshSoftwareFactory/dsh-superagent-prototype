@@ -35,6 +35,7 @@ import type { LinkTarget } from './views/records.ts'
 import { candidateCard, repliedTo, sourceLink, type LinkHost } from './links.ts'
 import { eventNotice, followupNotice } from './notices.ts'
 import { pullEndNotices, triggerRepository } from '../sources/github-pull.ts'
+import { repositoryOf } from '../sources/github-repository.ts'
 import { sameName } from '../infra/text.ts'
 import { HealthBoard } from '../infra/health.ts'
 import { Outbox } from './outbox.ts'
@@ -176,6 +177,8 @@ export class Runtime extends Service implements SourceHost {
         get slackProblem() { return setup.slackProblem }, receive: trigger => passes.receive(trigger) }
       this.toolHost = { context: ctx, engine, store, prompts, sessions, settings: this.settings, assessor, resources,
         get github() { return runtime.context({ kind: 'github', health: ['github'] }) },
+        repository: name => repositoryOf(setup.deployment.repositories, name)?.name,
+        checkout: (ticketId, repository) => this.executor.checkout(ticketId, repository),
         requestPass: () => { passes.request() }, sendReplies: () => outbox.sent(),
         quietly: run => { this.quiet++; try { return run() } finally { this.quiet-- } } }
       this.ready = this.initialize()

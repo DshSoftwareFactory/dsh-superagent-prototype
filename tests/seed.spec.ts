@@ -9,6 +9,7 @@ import { Prompts, builtInBase, builtInParts, defaultPrompts } from '../src/app/p
 import { Store } from '../src/app/store.ts'
 import { KV } from '../src/kv.ts'
 import { SettingsSchema } from '../src/policy.ts'
+import { gitEnv } from './fixtures/git.ts'
 import { DEFAULT_BRANCH_PREFIX, DEFAULT_GITHUB_CLI, DEFAULT_TICKET_ROOT_NAME, checkConfigDir, defaultPrepareCommand, exportFromDatabase, initConfigDir, parseRoleModel, resolveSeedPlan, seedBesideConfigDir, writeSeedDatabase } from '../src/seed.ts'
 
 const dirs: string[] = []
@@ -240,6 +241,31 @@ describe('resolveSeedPlan', () => {
     }).settings.sources.github?.config.observePulls).toBe(false)
   })
 
+  it('prepares a Ticket in any of several repositories with the command it writes', () => {
+    const dir = tempDir(), repositories = ['acme/widgets', 'acme/always-on']
+    const env = { ...gitEnv(), GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_NAME: 'a', GIT_AUTHOR_EMAIL: 'a@example.invalid',
+      GIT_COMMITTER_NAME: 'a', GIT_COMMITTER_EMAIL: 'a@example.invalid',
+      // GitHub is a directory here.
+      GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: `url.${dir}/github/.insteadOf`, GIT_CONFIG_VALUE_0: 'https://github.com/' }
+    const git = (...args: string[]) => execFileSync('git', args, { env, encoding: 'utf8' }).trim()
+    for (const name of repositories) {
+      git('init', '-q', '-b', 'main', join(dir, 'github', `${name}.git`))
+      git('-C', join(dir, 'github', `${name}.git`), 'commit', '-q', '--allow-empty', '-m', name)
+    }
+    const workspaceRoot = join(dir, 'work space')
+    const { settings } = resolveSeedPlan({ workspaceRoot, env: { DSH_SUPERAGENT_GITHUB_REPOSITORY: repositories[0], DSH_SUPERAGENT_GITHUB_REPOSITORIES: repositories[1] } })
+    expect(settings.sources.github!.config.repositories).toEqual([{ id: 'acme/always-on' }])
+    git('clone', '-q', `https://github.com/${repositories[0]}.git`, join(workspaceRoot, 'widgets'))
+    for (const [index, name] of [...repositories, repositories[1]!].entries()) {
+      const directory = join(dir, `ticket-${index}`)
+      execFileSync('sh', ['-c', settings.executor.prepare], { stdio: 'pipe', env: { ...env, DSH_SUPERAGENT_GITHUB_REPOSITORY: name, DSH_SUPERAGENT_GITHUB_PR_HEAD: '',
+        DSH_SUPERAGENT_DIR: directory, DSH_SUPERAGENT_NAME: `fix-${index}`, DSH_SUPERAGENT_TICKET: `t${index}` } })
+      expect(git('-C', directory, 'log', '-1', '--format=%s')).toBe(name)
+      expect(git('-C', directory, 'branch', '--show-current')).toBe(`superagent/fix-${index}`)
+      expect(git('-C', directory, 'config', 'remote.origin.url')).toBe(`https://github.com/${name}.git`)
+    }
+    expect(readdirSync(join(workspaceRoot, '.superagent-repos', 'acme'))).toEqual(['always-on'])
+  })
   it('fails closed on invalid repository, unknown seed keys, or invalid boolean', () => {
     expect(() => resolveSeedPlan({ env: { DSH_SUPERAGENT_GITHUB_REPOSITORY: 'not-a-repo' } })).toThrow()
     expect(() => resolveSeedPlan({ env: { DSH_SUPERAGENT_PAUSED: 'maybe' } })).toThrow(/boolean/)

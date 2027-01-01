@@ -146,9 +146,12 @@ export async function verifyEnvironment(deployment: Pick<Deployment, 'github' | 
   if (helpers.join('\0') !== [`file:${workerGitConfig(stateDir)}`, credentialHelper(github.cli), ''].join('\0')) throw new SetupError('gitTooOld')
 }
 
-/** The github.com repository a directory's `origin` names, as `owner/name`; undefined without a checkout or such a remote. */
+/** The github.com repository the `origin` of a checkout names, as `owner/name`; undefined for a directory that is none, or without such a remote. */
 export async function originRepository(directory: string, subprocess: SubprocessRuntime, signal: AbortSignal): Promise<string | undefined> {
-  const url = await runAsWorker(subprocess, ['git', 'remote', 'get-url', 'origin'], directory, AbortSignal.any([signal, AbortSignal.timeout(60_000)])).catch(() => '')
+  const git = (...args: string[]) => runAsWorker(subprocess, ['git', ...args], directory, AbortSignal.any([signal, AbortSignal.timeout(60_000)])).catch(() => '')
+  // An empty directory below some other checkout, such as the workspace's, would answer with that one's remote.
+  if ((await git('rev-parse', '--show-prefix')).trim()) return undefined
+  const url = await git('remote', 'get-url', 'origin')
   return /github\.com[/:]([^/\s]+\/[^/\s]+?)(?:\.git)?\/?$/i.exec(url.trim())?.[1]
 }
 /**

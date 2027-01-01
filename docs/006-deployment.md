@@ -226,6 +226,8 @@ Setup must succeed before polling or work starts. Overview lists missing require
    git -C "$repo" worktree add -b "superagent/$DSH_SUPERAGENT_NAME" "$DSH_SUPERAGENT_DIR" "refs/dsh-superagent/$DSH_SUPERAGENT_TICKET"
    ```
 
+   Declarative seeding writes such a command when `DSH_SUPERAGENT_GITHUB_REPOSITORIES` (comma-separated `owner/name`) or the seed file's `repositories` names further repositories: the default one keeps its clone, and the others are cloned below `<workspace>/.superagent-repos`.
+
    With several repositories, prepare commands for the same repository run one after another, so two Tickets never clone it at once. Clone a very large repository yourself beforehand, since the command has ten minutes.
 
    List personal CLIs, such as one signed in to your own account, as blocked commands.
