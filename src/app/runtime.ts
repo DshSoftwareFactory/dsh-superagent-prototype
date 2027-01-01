@@ -142,7 +142,7 @@ export class Runtime extends Service implements SourceHost {
       this.executor = new DshExecutor({ context: ctx, get engine() { return runtime.engine }, store, effects, health: board.claim('worker'), machine,
         lifetime: this.lifetime, sessions, closing: () => this.closing(), paused: () => this.paused(), environment, sourceLink: link,
         repliedTo: trigger => repliedTo({ store, sources }, trigger),
-        repository: trigger => workRepository(setup.deployment.repositories, trigger).key,
+        repository: (trigger, named) => workRepository(setup.deployment.repositories, trigger, named).key,
         repositoryOf: key => repositoryOf(setup.deployment.repositories, key),
         severalRepositories: () => setup.deployment.repositories.length > 1 })
       this.assessor = new MasterAssessor({ get engine() { return runtime.engine }, commands, get deployment() { return setup.deployment }, effects,

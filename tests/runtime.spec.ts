@@ -995,7 +995,7 @@ describe('with several repositories', () => {
       html_url: `https://github.com/${repository.name}/pull/${number}`, user: { login }, head: { sha: 'abc', ref: 'x', repo: { full_name: repository.name } } })
     await runTool(sessionId, 'orchestrator_report', { state: 'ready', summary: 'needs review', pr_number: 15, pr_repository: 'acme/widgets' })
     await observePull(runtime.context(githubKind), merged(widgets, 15, 'agent-bot'))
-    await vi.waitFor(() => expect(relays(sessionId)).toContainEqual({ text: expect.stringContaining('The prerequisite github:15 merged.') }))
+    await vi.waitFor(() => expect(relays(sessionId)).toContainEqual({ text: expect.stringContaining('The prerequisite github:acme/widgets#15 merged.') }))
     expect(runtime.store.tickets.get(ticket.id)).not.toHaveProperty('ended')
     // The PR the ticket started from, opened by a person, is what it delivers.
     expect(await runTool(sessionId, 'orchestrator_report', { state: 'ready', summary: 'bumped', pr_number: 42 }))
@@ -1127,6 +1127,13 @@ describe('with several repositories', () => {
     await receive(request)
     const accept = { kind: 'accept', trigger_id: request.id, title: 'Fix', worktree_name: 'fix-login', acknowledgement: 'On it' }
     await expect(route(accept)).rejects.toThrow(`cannot push to ${ALWAYS_ON}`)
+    // The main Session cannot place work there either, nor a worker elsewhere get a directory for it; work it places elsewhere starts.
+    const chat = feishu('9', '@bot fix the login page')
+    await receive(chat)
+    await expect(route({ ...accept, trigger_id: chat.id, repository: ALWAYS_ON })).rejects.toThrow(`cannot push to ${ALWAYS_ON}`)
+    const { ticket: placed } = await route({ ...accept, trigger_id: chat.id }) as { ticket: { ticket_id: string } }
+    expect(runtime.store.tickets.get(placed.ticket_id)!.execution).toMatchObject({ repository: 'acme/widgets' })
+    await expect(runTool(`worker-${placed.ticket_id}`, 'orchestrator_checkout', { repository: ALWAYS_ON })).rejects.toThrow(`cannot push to ${ALWAYS_ON}`)
     // A ticket accepted while it could goes no further either.
     deliveries.mockClear()
     await receive(commentTrigger({ id: 3, body: 'go on', user: { login: 'alice' }, html_url: `https://github.com/${ALWAYS_ON}/pull/42#issuecomment-3`,

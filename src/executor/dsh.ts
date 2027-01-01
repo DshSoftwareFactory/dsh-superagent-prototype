@@ -11,6 +11,7 @@ import type { Machine } from '../deployment.ts'
 import { originRepository, runAsWorker, verifyDirectory } from '../infra/environment.ts'
 import { KV } from '../kv.ts'
 import { sameName } from '../infra/text.ts'
+import { pushable } from '../sources/github-pull.ts'
 import { notListed, writable, type Repository } from '../sources/github-repository.ts'
 import { allowedSender, type Settings } from '../policy.ts'
 import type { Store } from '../app/store.ts'
@@ -83,10 +84,10 @@ export interface ExecutorHost {
   /** Stored Trigger of the message `trigger` replies to, when it replies to one. */
   repliedTo(trigger: Trigger): Trigger | undefined
   /**
-   * The key of the repository work on `trigger` belongs in.
-   * @throws UserError when it left the GitHub Source's list.
+   * The key of the repository work on `trigger` belongs in, or `named`, the key of the one the main Session chose.
+   * @throws UserError when it left the GitHub Source's list, or the agent cannot push there.
    */
-  repository(trigger?: Trigger): string
+  repository(trigger?: Trigger, named?: string): string
   /** The repository on the GitHub Source's list with this key. */
   repositoryOf(key: string | undefined): Repository | undefined
   /** Whether the GitHub Source's list has more than one repository. */
@@ -120,7 +121,7 @@ export function ticketExecution(ticket: Ticket, outcome: Extract<AssessmentOutco
   const assignment = ticket.mandate.strength === 'inferred' && ruleIds
     ? `Proactively accepted under ${ruleIds.join(', ')}. Scope: ${outcome.scope}.${precedence}${note}`
     : note.trim()
-  return { name, directory: join(executionRoot(settings, stateDir), name), assignment, repository: outcome.repository ?? repository }
+  return { name, directory: join(executionRoot(settings, stateDir), name), assignment, repository }
 }
 /** Character limits for inline assignment and trigger text in worker messages; longer text is read via its resource. */
 const ASSIGNMENT_CHARS = 1500, TRIGGER_CHARS = 600
@@ -264,7 +265,7 @@ export class DshExecutor implements Executor {
   /** Populates a newly accepted ticket's `execution` attributes (worktree name, workspace directory, and assignment text). */
   prepare(ticket: Ticket, outcome: Extract<AssessmentOutcome, { kind: 'accept' }>): Ticket {
     return { ...ticket, execution: ticketExecution(ticket, outcome, this.host.store.settings(), this.host.machine.stateDir,
-      this.host.repository(sourceTrigger(this.host, ticket))) }
+      this.host.repository(sourceTrigger(this.host, ticket), outcome.repository)) }
   }
   /**
    * Runs the configured `executor.prepare` command for a new ticket workspace in its parent directory with the ticket's
@@ -302,7 +303,7 @@ export class DshExecutor implements Executor {
    * Prepares a directory for another repository of an open ticket's work, beside the ticket's own (`<directory>.repos/<owner>/<name>`),
    * with the same prepare command and checks: its variables name that repository and directory. One prepared before is kept as it is.
    * @returns the directory, or the ticket's own for its own repository.
-   * @throws UserError when the ticket is unknown or has ended.
+   * @throws UserError when the ticket is unknown or has ended, or the agent cannot push to the repository.
    * @throws PrepareFailed when the command fails, failed before and left the directory behind, or checks out another repository.
    */
   async checkout(ticketId: string, repository: Repository): Promise<string> {
@@ -311,6 +312,7 @@ export class DshExecutor implements Executor {
     if (!liveTicket(ticket)) throw new UserError('ticketEnded')
     const { execution } = ticket
     if (this.ticketRepository(ticket).key === repository.key) return execution.directory
+    pushable(repository)
     const directory = join(`${execution.directory}.repos`, ...repository.name.split('/'))
     let preparing = this.checkouts.get(directory)
     if (!preparing) {
