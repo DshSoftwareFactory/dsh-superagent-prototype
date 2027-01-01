@@ -127,12 +127,13 @@ export class Tickets extends EnginePart {
     return counted.map(item => item.closed!).sort((a, b) => a.at.localeCompare(b.at)).at(-1)
   }
   /**
-   * How a ready report ends a ticket: as the Threads that hold its result did, once `followsDone` holds. One without such
-   * Threads completes, unless it still waits for a prerequisite, whose review the report may ask for. Undefined while it goes on.
+   * How a ready report ends a ticket: as the Threads that hold its result did, once `followsDone` holds; one without such
+   * Threads completes. Undefined while it goes on, as it does while it waits for a prerequisite, whose review the report may
+   * ask for: a deliverable that closed by then is from earlier work, such as before a comment resumed the ticket.
    */
   readyOutcome(ticket: Ticket): TicketOutcome | undefined {
-    if (ticket.follows?.some(item => !item.prerequisite)) return this.followsDone(ticket)?.outcome
-    return waitsForPrerequisite(ticket) ? undefined : 'completed'
+    if (waitsForPrerequisite(ticket)) return undefined
+    return ticket.follows?.some(item => !item.prerequisite) ? this.followsDone(ticket)?.outcome : 'completed'
   }
   /**
    * The Trigger to attach to a ticket, once the ticket may take it.

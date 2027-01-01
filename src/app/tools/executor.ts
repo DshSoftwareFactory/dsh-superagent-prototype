@@ -2,7 +2,7 @@
 import { z } from 'zod'
 import { liveTicket, type EngineForExecutor, type Ticket } from '../../core/index.ts'
 import { IM_WORDS } from '../../infra/text.ts'
-import { claimPull, pullId, pullRequests, readPull, ticketRepository } from '../../sources/github-pull.ts'
+import { claimNote, claimPull, pullRequests, readPull, ticketRepository, type Pull } from '../../sources/github-pull.ts'
 import { notListed, referenced, repositoryMeant, type Repository } from '../../sources/github-repository.ts'
 import type { SourceContext } from '../../sources/host.ts'
 import { readResource, type ResourceHost } from '../resources.ts'
@@ -120,12 +120,15 @@ export function executorTools(host: ExecutorToolsHost, ticket: Ticket): Tool[] {
         const pull = args.pr_number != null ? await readPull(host.github, { repository, number: args.pr_number }, signal) : undefined
         // Claim the PR, record the report, and queue the relay atomically so a rejected PR claim or invalid report leaves no partial state, and a recorded report always reaches the main Session.
         return host.store.atomic(() => {
+          const follow = (pr: Pull) => pullRequests(host.store.tickets.get(ticketId)!).find(item => item.repository === pr.repository.key && item.number === pr.number)
+          const before = pull && follow(pull)
           const refused = pull && claimPull(host.github, ticketId, pull, args.pr_role ?? undefined)
           if (refused) throw new Error(refused)
-          const followed = pull && host.store.tickets.get(ticketId)!.follows?.find(item => item.thread === `github:${pullId(pull)}`)
-          const role = followed ? pullRequests({ follows: [followed] })[0]!.role : args.pr_role ?? (repository.key === own.key ? 'deliverable' : 'prerequisite')
-          // Nothing will wake the ticket for a prerequisite that ended before it was followed, and ready would end the ticket with its work undone.
-          if (pull && !followed && role === 'prerequisite' && pull.state !== 'open' && args.state === 'ready') {
+          const followed = pull && follow(pull)
+          const role = followed?.role ?? args.pr_role ?? (repository.key === own.key ? 'deliverable' : 'prerequisite')
+          // Nothing will wake the ticket for a prerequisite that ended before it was followed as one, and ready would end the ticket with its work undone.
+          const unawaited = !before || (before.role === 'deliverable' && before.state !== 'open')
+          if (pull && unawaited && role === 'prerequisite' && pull.state !== 'open' && args.state === 'ready') {
             throw new Error(`PR ${repository.name}#${pull.number} ${pull.merged ? 'has merged' : 'was closed without merging'} already, so there is nothing to wait for and this report was not recorded. `
               + 'Go on with the work that follows it, and report ready without this pr_number once that is done')
           }
@@ -137,7 +140,9 @@ export function executorTools(host: ExecutorToolsHost, ticket: Ticket): Tool[] {
           if (relay) host.sessions.relay(relay.id, relay.text)
           const notification = relay ? 'orchestrator' : 'internal_only'
           // GitHub's state as just read, so a worker does not wait for a prerequisite that merged before the ticket followed it.
-          const pr = pull && { ...repository.key === own.key ? {} : { repository: repository.name }, number: pull.number, role, state: pull.merged ? 'merged' : pull.state }
+          const note = pull && claimNote(host.github, ticketId, pull, before?.role)
+          const pr = pull && { ...repository.key === own.key ? {} : { repository: repository.name }, number: pull.number, role, state: pull.merged ? 'merged' : pull.state,
+            ...(note ? { note } : {}) }
           return { reported: true, notification, ...(updated.attention ? { attention: updated.attention } : {}), ...(pr ? { pull_request: pr } : {}) }
         })
       },
