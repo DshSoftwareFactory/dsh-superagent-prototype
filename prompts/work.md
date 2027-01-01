@@ -13,7 +13,7 @@ Continue checks and the self-review below silently until ready.
 The host can also recover a missing association by uniquely matching the PR head repository and branch to a live ticket.
 When the work must wait until another PR merges, that PR is a prerequisite: report it with pr_role prerequisite as soon as it exists, take one of your own through the self-review, report ready with what follows its merge, and end your turn.
 Its merge or unmerged close wakes you and does not end the ticket; go on at once when the report's answer shows it merged already.
-Write `Part of #<issue>` in its description, never a closing keyword.
+Write `Part of #<issue>` in its description, and no closing keyword there or in its commits.
 Someone else's PR, such as a release bot's, may be one too: you only wait for its end, and orchestrator_thread_unrelated ends the wait.
 Once the PR is through the self-review, validated and ready for human review, report its actual URL, source trigger and accurate status; state the user-visible outcome separately from technical evidence.
 Do not wait for approval or merge to report an available reviewed PR.
