@@ -9,7 +9,10 @@ import { z } from 'zod'
 import type { SubprocessRuntime } from '@deepseek-ai/dsh-subprocess'
 import { runAsWorker, sameDirectory, withoutDirectory, workerBin } from './infra/environment.ts'
 import { readToken, slackCall, slackOutage } from './infra/slack-api.ts'
+import { concurrently } from './infra/commands.ts'
 import { SetupError } from './setup.ts'
+import { withKeys, type KnownRepositories, type Repository } from './sources/github-repository.ts'
+import { sameName } from './infra/text.ts'
 
 const reason = (error: unknown): string => error instanceof Error ? error.message : String(error)
 const absolute = (description: string) => s.string().pattern(/^\//).description(`${description} Absolute path.`)
@@ -67,8 +70,13 @@ export function machineOf(config: DeploymentConfig, env: NodeJS.ProcessEnv = pro
   return { stateDir, configDir, configReadOnly, promptMaxChars, admissionContextMaxPages, admissionContextTimeoutMs }
 }
 
+const REPOSITORY = '[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+'
 export const GithubAccountsSchema = z.object({
-  repository: z.string().trim().regex(/^([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)?$/, 'owner/name').default(''),
+  /** The default repository, in which work that names none is done. */
+  repository: z.string().trim().regex(new RegExp(`^(${REPOSITORY})?$`), 'owner/name').default(''),
+  /** The other repositories, watched and worked on under the same account, Policy and switches. */
+  repositories: z.array(z.object({ id: z.string().trim().regex(new RegExp(`^${REPOSITORY}$`), 'owner/name') }).strict())
+    .refine(rows => new Set(rows.map(row => row.id.toLowerCase())).size === rows.length, 'Duplicate repositories').default([]),
   cli: z.string().trim().default(''),
 })
 export const FeishuBotSchema = z.object({ cli: z.string().trim().default('') })
@@ -80,7 +88,10 @@ export const SETUP_FIELDS: Readonly<Record<string, readonly string[]>> = { githu
   slack: Object.keys(SlackBotSchema.shape) }
 
 export interface Deployment extends Machine {
+  /** The default repository's name. */
   repository: string
+  /** Every repository on the GitHub Source's list, the default one first. */
+  repositories: readonly Repository[]
   github: { cli: string; login: string; noreply: string }
   feishu?: FeishuBot
   slack?: SlackBot
@@ -109,15 +120,23 @@ export function workerProbe(subprocess: SubprocessRuntime, stateDir: string, cwd
 }
 
 const GithubUser = z.object({ login: z.string().regex(/^[A-Za-z0-9-]+$/), id: z.number().int().positive() })
-const RepositoryAccess = z.object({ name: z.string().regex(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/), push: z.boolean().nullable() })
+const RepositoryAccess = z.object({ id: z.number().int().positive(), name: z.string().regex(new RegExp(`^${REPOSITORY}$`)), push: z.boolean().nullable(),
+  archived: z.boolean().nullish() })
+const ACCESS = '{id: .id, name: .full_name, push: .permissions.push, archived: .archived}'
 function parsed<T>(schema: z.ZodType<T>, text: string): T | undefined {
   let value: unknown
   try { value = JSON.parse(text) } catch { return undefined /* Non-JSON output; the caller surfaces the setup failure. */ }
   const result = schema.safeParse(value)
   return result.success ? result.data : undefined
 }
-/** Verify the agent's GitHub CLI identity and push access to the configured repository. */
-export async function resolveDeployment(machine: Machine, github: unknown, probe: Probe, path = process.env.PATH ?? ''): Promise<Deployment> {
+/** Where a start keeps which repository has which key, and whom it tells of one it cannot use; a check before a save has neither. */
+export interface RepositoryRecords { get(): KnownRepositories; set(known: KnownRepositories): void; failed(name: string, error: SetupError): void }
+/**
+ * Verify the agent's GitHub CLI identity and push access to the configured repositories. The default one must work. Another
+ * that does not fails a check before a save, while a start keeps it with its problem: its polls recover by themselves.
+ */
+export async function resolveDeployment(machine: Machine, github: unknown, probe: Probe, path = process.env.PATH ?? '',
+  records?: RepositoryRecords): Promise<Deployment> {
   const { stateDir } = machine
   const accounts = GithubAccountsSchema.parse(github ?? {})
   const remote = accounts.repository
@@ -129,13 +148,37 @@ export async function resolveDeployment(machine: Machine, github: unknown, probe
   const agent = parsed(GithubUser, text)
   if (!agent) throw new SetupError('agentCliNoAccount')
   // Use the canonical repository name returned by GitHub so renamed repositories match incoming notifications.
-  const access = parsed(RepositoryAccess, await probe([cli, 'api', `repos/${remote}`, '--jq', '{name: .full_name, push: .permissions.push}']).catch((error: unknown) => {
-    throw new SetupError('repositoryUnreadable', { account: agent.login, repository: remote, output: reason(error) })
-  }))
-  if (!access) throw new SetupError('repositoryUnreported', { repository: remote })
-  const repository = access.name
-  if (access.push !== true) throw new SetupError('repositoryReadOnly', { account: agent.login, repository })
-  return { ...machine, repository, github: { cli, login: agent.login, noreply: `${agent.id}+${agent.login}@users.noreply.github.com` } }
+  const access = async (name: string) => {
+    const found = parsed(RepositoryAccess, await probe([cli, 'api', `repos/${name}`, '--jq', ACCESS]).catch((error: unknown) => {
+      throw new SetupError('repositoryUnreadable', { account: agent.login, repository: name, output: reason(error) })
+    }))
+    if (!found) throw new SetupError('repositoryUnreported', { repository: name })
+    if (found.push !== true) throw new SetupError('repositoryReadOnly', { account: agent.login, repository: found.name })
+    return found
+  }
+  const main = await access(remote)
+  const listed = accounts.repositories.map(row => row.id).filter(name => !sameName(name, remote))
+  const checked = await concurrently(listed, 4, async name => {
+    try {
+      const found = await access(name)
+      if (found.archived) throw new SetupError('repositoryArchived', { repository: found.name })
+      return found
+    } catch (error) {
+      if (!records || !(error instanceof SetupError)) throw error
+      records.failed(name, error)
+      return { name, error }
+    }
+  })
+  // Two listed names can be one repository, such as its name before and after a rename.
+  const others = checked.filter((item, at) => ![main, ...checked.slice(0, at)].some(other => sameName(other.name, item.name)))
+  const found = [main, ...others.flatMap(item => 'id' in item ? [item] : [])]
+  const known = withKeys(found, records?.get() ?? {})
+  records?.set(known)
+  const repositories = [main, ...others].map((item): Repository => 'id' in item ? { name: item.name, key: known[item.id]!.key }
+    : { name: item.name, problem: item.error.problem,
+      key: Object.values(known).find(before => sameName(before.name, item.name))?.key ?? item.name.toLowerCase() })
+  return { ...machine, repository: main.name, repositories,
+    github: { cli, login: agent.login, noreply: `${agent.id}+${agent.login}@users.noreply.github.com` } }
 }
 
 const AuthStatus = z.object({ appId: z.string().regex(/^cli_[A-Za-z0-9]+$/), brand: z.enum(['feishu', 'lark']).default('feishu'), identities: z.object({ bot: z.object({ status: z.string() }) }) })

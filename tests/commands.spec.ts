@@ -114,7 +114,9 @@ describe('Channels', () => {
     expect(gh.mock.calls[1]![0]).toEqual(post)
   })
   it('link each address to its page with its label', () => {
-    const links = { repository: REPOSITORY, feishu: deployment.feishu! }
+    const links = { repositories: [{ name: REPOSITORY, key: '' }, { name: 'acme/always-on', key: 'acme/always-on' }], feishu: deployment.feishu! }
+    expect(githubKind.channel!.link(githubChannel(8, undefined, links.repositories[1]).address, links)).toEqual({
+      url: 'https://github.com/acme/always-on/issues/8', label: { zh: 'GitHub always-on#8', en: 'GitHub always-on#8' } })
     expect(githubKind.channel!.link(githubChannel(8).address, links)).toEqual({ url: `https://github.com/${REPOSITORY}/issues/8`,
       label: { zh: 'GitHub #8', en: 'GitHub #8' } })
     const review = `https://github.com/${REPOSITORY}/pull/8#discussion_r7`

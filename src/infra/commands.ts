@@ -4,6 +4,7 @@ import { basename } from 'node:path'
 import { promisify } from 'node:util'
 import { z } from 'zod'
 import type { Deployment, SlackBot } from '../deployment.ts'
+import { repositoryOf } from '../sources/github-repository.ts'
 import { readToken, slackCall, slackDownload } from './slack-api.ts'
 
 const exec = promisify(execFile)
@@ -40,6 +41,14 @@ function ended(error: unknown): string {
   if (typeof code === 'number') return `exited with code ${code}`
   return typeof code === 'string' ? `could not run: ${code}` : 'failed'
 }
+/** Runs `work` on every item, at most `limit` at once, and returns the results in the items' order. */
+export async function concurrently<T, R>(items: readonly T[], limit: number, work: (item: T) => Promise<R>): Promise<R[]> {
+  const results: R[] = []
+  let next = 0
+  const run = async () => { while (next < items.length) { const at = next++; results[at] = await work(items[at]!) } }
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, run))
+  return results
+}
 export interface Tally { skipped: number }
 /** Parses array elements against a schema, skipping invalid items and incrementing `tally.skipped`. */
 export function validItems<T>(item: z.ZodType<T>, list: readonly unknown[], tally?: Tally): T[] {
@@ -55,20 +64,32 @@ function membership(error: unknown): unknown {
 }
 /**
  * Executes gh, lark-cli, and git subprocesses with deployment account credentials, timeouts, and abort signals.
- * Restricts GitHub API calls to the configured repository and translates CLI failures into CliError instances for Sources, MasterAssessor, Outbox, and Settings.
+ * Restricts GitHub API calls to one repository on the Source's list, the default one unless `for` names another, and translates CLI failures into CliError instances for Sources, MasterAssessor, Outbox, and Settings.
  */
 export class Commands {
   /**
    * @param resolved - returns the resolved deployment setup, or throws while setup is still pending.
    * @param environment - variables overriding `process.env` for every command (such as isolated git settings).
+   * @param scope - the repository GitHub API calls go to, when it is not the default one.
    */
   constructor(private readonly resolved: () => Deployment, private readonly environment: Record<string, string | undefined>, private readonly signal: AbortSignal,
-    private readonly waits = true) {}
+    private readonly waits = true, private readonly scope?: string) {}
   get deployment(): Deployment { return this.resolved() }
-  get repository(): string { return this.deployment.repository }
-  withSignal(signal?: AbortSignal): Commands { return signal ? new Commands(this.resolved, this.environment, AbortSignal.any([this.signal, signal]), this.waits) : this }
+  get repository(): string { return this.scope ?? this.deployment.repository }
+  withSignal(signal?: AbortSignal): Commands {
+    return signal ? new Commands(this.resolved, this.environment, AbortSignal.any([this.signal, signal]), this.waits, this.scope) : this
+  }
   /** The same commands, whose Slack calls fail at once when Slack limits the rate, for work others wait behind. */
-  withoutWaiting(): Commands { return new Commands(this.resolved, this.environment, this.signal, false) }
+  withoutWaiting(): Commands { return new Commands(this.resolved, this.environment, this.signal, false, this.scope) }
+  /**
+   * The same commands, whose GitHub API calls go to `name`.
+   * @throws when it is not on the GitHub Source's list.
+   */
+  for(name: string): Commands {
+    const repository = repositoryOf(this.deployment.repositories, name)
+    if (!name || !repository) throw new Error(`${name || 'The repository'} is not on the GitHub Source's list`)
+    return repository.name === this.repository ? this : new Commands(this.resolved, this.environment, this.signal, this.waits, repository.name)
+  }
   async run(program: string, args: string[], cwd?: string): Promise<string> {
     try {
       const { stdout } = await exec(program, args, { cwd, signal: this.signal, timeout: TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024,
@@ -90,10 +111,20 @@ export class Commands {
     const [path = '', ...flags] = rest
     return schema.parse(await this.gh(['api', this.path(path), ...flags]))
   }
+  /** Reads the agent account's notifications, of every repository it watches, as raw CLI output with the HTTP headers. */
+  async notifications(query: string): Promise<string> {
+    return this.run(this.deployment.github.cli, ['api', `notifications?${query}`, '--include'])
+  }
+  /** Reads every page of those notifications, skipping ones that fail schema validation. */
+  async notificationPages<T>(item: z.ZodType<T>, query: string, tally?: Tally): Promise<T[]> {
+    return validItems(item, await this.slurp(`notifications?${query}`), tally)
+  }
   /** Fetches all pages of a GitHub API list within the configured repository, skipping items that fail schema validation. */
   async pages<T>(item: z.ZodType<T>, path: string, tally?: Tally): Promise<T[]> {
-    const pages = z.array(z.array(z.unknown())).parse(await this.gh(['api', this.path(path), '--paginate', '--slurp']))
-    return validItems(item, pages.flat(), tally)
+    return validItems(item, await this.slurp(this.path(path)), tally)
+  }
+  private async slurp(path: string): Promise<unknown[]> {
+    return z.array(z.array(z.unknown())).parse(await this.gh(['api', path, '--paginate', '--slurp'])).flat()
   }
   private path(path: string): string {
     const outside = /^\/|^[a-z]+:|(^|\/)\.\.?(\/|\?|$)/i.test(path)

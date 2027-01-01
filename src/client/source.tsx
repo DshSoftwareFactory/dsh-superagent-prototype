@@ -21,7 +21,9 @@ function SourceCard({ source, readOnly }: { source: SourceView; readOnly: boolea
   const draft = useBlockDraft(`source:${source.id}`, source.value, source.revision)
   const value = draft.value
   const { problem, value: saved } = source
-  const changed = (key: string) => String(value.config[key] ?? '') !== String(saved.config[key] ?? '')
+  // Compared by content, since a list of rows has no text of its own; an empty list is the same as none.
+  const content = (field: unknown) => JSON.stringify(Array.isArray(field) && !field.length ? '' : field ?? '')
+  const changed = (key: string) => content(value.config[key]) !== content(saved.config[key])
   // Saving a modified setup-sensitive field restarts dsh-superagent, interrupting running Assignments.
   const restarts = draft.dirty && source.restarts.some(changed)
   const description = localized(t, source.description)

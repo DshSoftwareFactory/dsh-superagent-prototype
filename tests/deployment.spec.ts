@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { Config, executable, machineOf, resolveDeployment, resolveFeishuBot, type Machine, type Probe } from '../src/deployment.ts'
+import { Config, executable, machineOf, resolveDeployment, resolveFeishuBot, type Machine, type Probe, type RepositoryRecords } from '../src/deployment.ts'
 import { gitEnv } from './fixtures/git.ts'
 
 const exec = promisify(execFile)
@@ -12,7 +12,7 @@ let dir: string
 let path: string
 const program = (file: string, body = ''): string => { writeFileSync(file, `#!/bin/sh\n${body}\n`); chmodSync(file, 0o755); return file }
 /** Fake gh CLI signed in as `login` with configurable push access to acme/widgets (including its former name acme/gadgets). */
-const gh = (file: string, login: string, push = true): string => program(file, `case "$*" in\n  "api user") echo '{"login":"${login}","id":7}' ;;\n  "api repos/acme/"*" --jq {name: .full_name, push: .permissions.push}") echo '{"name":"acme/widgets","push":${push}}' ;;\n  *) exit 1 ;;\nesac`)
+const gh = (file: string, login: string, push = true): string => program(file, `case "$*" in\n  "api user") echo '{"login":"${login}","id":7}' ;;\n  "api repos/acme/"*" --jq {id: .id, name: .full_name, push: .permissions.push, archived: .archived}") echo '{"id":1,"name":"acme/widgets","push":${push}}' ;;\n  *) exit 1 ;;\nesac`)
 /** Fake lark-cli script body returning canned auth, strict-mode, and bot info responses. */
 const lark = (status: object, mode = 'bot', bot: object = { bot: { open_id: 'ou_bot', app_name: 'Widgets Bot' }, code: 0 }): string =>
   `case "$*" in\n  "auth status") echo '${JSON.stringify(status)}' ;;\n  "config strict-mode") echo 'strict-mode: ${mode} (source: profile)' ;;\n  "api GET /open-apis/bot/v3/info --as bot --format ndjson") echo '${JSON.stringify(bot)}' ;;\nesac`
@@ -71,6 +71,34 @@ describe('setup', () => {
     expect(deployment).not.toHaveProperty('feishu')
     // A renamed repository is still resolved by its old name; notifications carry GitHub's current full_name.
     expect((await resolveDeployment(machine(), { repository: 'acme/gadgets', cli: 'gh' }, probe, path)).repository).toBe('acme/widgets')
+  })
+  it('checks every listed repository: a save refuses one that fails, and a start keeps it with its problem and its key', async () => {
+    const answers: Record<string, string> = { 'acme/widgets': '{"id":1,"name":"acme/widgets","push":true}', 'acme/always-on': '{"id":2,"name":"Acme/Always-On","push":true}',
+      'acme/readonly': '{"id":3,"name":"acme/readonly","push":false}', 'acme/old': '{"id":4,"name":"acme/old","push":true,"archived":true}' }
+    const answer: Probe = async argv => {
+      if (argv[2] === 'user') return '{"login":"agent-bot","id":7}'
+      const found = answers[argv[2]!.slice('repos/'.length)]
+      if (!found) throw new Error('HTTP 404')
+      return found
+    }
+    const config = (...ids: string[]) => ({ repository: 'acme/widgets', cli: 'gh', repositories: ids.map(id => ({ id })) })
+    const resolve = (github: unknown, records?: RepositoryRecords) => resolveDeployment(machine(), github, answer, path, records)
+    expect((await resolve(config('acme/always-on', 'acme/widgets'))).repositories).toEqual([{ name: 'acme/widgets', key: '' }, { name: 'Acme/Always-On', key: 'acme/always-on' }])
+    await expect(resolve(config('acme/readonly'))).rejects.toEqual(setupError('github', 'repositoryReadOnly', { repository: 'acme/readonly' }))
+    await expect(resolve(config('acme/old'))).rejects.toEqual(setupError('github', 'repositoryArchived'))
+    await expect(resolve(config('acme/gone'))).rejects.toEqual(setupError('github', 'repositoryUnreadable', { repository: 'acme/gone' }))
+    await expect(resolve(config('acme/a', 'Acme/A'))).rejects.toThrow('Duplicate repositories')
+    let known = {}
+    const failed = vi.fn(), records: RepositoryRecords = { get: () => known, set: next => { known = next }, failed }
+    await resolve(config('acme/always-on'), records)
+    delete answers['acme/always-on']
+    const { repositories } = await resolve(config('acme/always-on'), records)
+    expect(repositories[1]).toMatchObject({ name: 'acme/always-on', key: 'acme/always-on', problem: { code: 'repositoryUnreadable' } })
+    expect(failed).toHaveBeenCalledWith('acme/always-on', expect.objectContaining({ code: 'repositoryUnreadable' }))
+    // Another default repository does not take over the first one's numbers.
+    answers['acme/always-on'] = '{"id":2,"name":"Acme/Always-On","push":true}'
+    const swapped = await resolve({ ...config('acme/widgets'), repository: 'acme/always-on' }, records)
+    expect(swapped).toMatchObject({ repository: 'Acme/Always-On', repositories: [{ key: 'acme/always-on' }, { name: 'acme/widgets', key: '' }] })
   })
   it('names what setup needs and where it is set', async () => {
     const needs = (place: string, code: string, values: Record<string, unknown>, github: unknown) =>

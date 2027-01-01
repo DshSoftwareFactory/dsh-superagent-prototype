@@ -8,7 +8,8 @@ import { key, latestAssignment, latestReport, liveTicket, readInput, runningAssi
 import type { AssessmentOutcome, Assignment, EngineForExecutor, Execution, Executor, Mandate, PolicyEffect, Ticket, TicketInput, Trigger }
   from '../core/index.ts'
 import type { Machine } from '../deployment.ts'
-import { runAsWorker, verifyDirectory } from '../infra/environment.ts'
+import { originRepository, runAsWorker, verifyDirectory } from '../infra/environment.ts'
+import { sameName } from '../infra/text.ts'
 import { allowedSender, type Settings } from '../policy.ts'
 import type { Store } from '../app/store.ts'
 import { Later, type Effects } from '../app/effects.ts'
@@ -79,6 +80,11 @@ export interface ExecutorHost {
   sourceLink(trigger: Trigger, signal?: AbortSignal): Promise<{ source_url?: string; source_url_read?: string }>
   /** Stored Trigger of the message `trigger` replies to, when it replies to one. */
   repliedTo(trigger: Trigger): Trigger | undefined
+  /** The name of the repository a ticket that started on `trigger` works in. */
+  repository(trigger?: Trigger): string
+  isDefaultRepository(name: string): boolean
+  /** Whether the GitHub Source's list has more than one repository. */
+  severalRepositories(): boolean
 }
 /** Looks up a ticket's origin trigger in Store. */
 export const sourceTrigger = (host: { store: Pick<Store, 'triggers'> }, ticket: Ticket): Trigger | undefined =>
@@ -95,7 +101,7 @@ export function mandateInstructions(mandate: Pick<Mandate, 'strength'>): string 
 }
 /** Builds a newly accepted ticket's Execution metadata: its worktree name, workspace directory, and assignment text. */
 export function ticketExecution(ticket: Ticket, outcome: Extract<AssessmentOutcome, { kind: 'accept' }>, settings: Settings,
-  stateDir: string): Execution {
+  stateDir: string, repository: string): Execution {
   const name = ticketWorktreeName(outcome.name ?? '', ticket.id)
   const source = ticket.origin.triggerId
   const note = outcome.note ? `\nRouting note (not the source request): ${outcome.note}` : ''
@@ -107,7 +113,7 @@ export function ticketExecution(ticket: Ticket, outcome: Extract<AssessmentOutco
   const assignment = ticket.mandate.strength === 'inferred' && ruleIds
     ? `Proactively accepted under ${ruleIds.join(', ')}. Scope: ${outcome.scope}.${precedence}${note}`
     : note.trim()
-  return { name, directory: join(executionRoot(settings, stateDir), name), assignment }
+  return { name, directory: join(executionRoot(settings, stateDir), name), assignment, repository }
 }
 /** Character limits for inline assignment and trigger text in worker messages; longer text is read via its resource. */
 const ASSIGNMENT_CHARS = 1500, TRIGGER_CHARS = 600
@@ -232,6 +238,8 @@ export class DshExecutor implements Executor {
   private readonly left = new Map<string, { jobs: Set<string>; collect: AbortController }>()
   /** When a person's message typed into a worker's Session last started a turn, by ticket. */
   private readonly personal = new Map<string, string>()
+  /** The last prepare command queued for each repository, which the next one for it waits for (see `prepareDirectory`). */
+  private readonly prepares = new Map<string, Promise<void>>()
   /** The timers of workers that go on after a passing failure, which dispose clears. */
   private readonly timers = new Set<ReturnType<typeof setTimeout>>()
   /** Registers the `launch` and `delivery` effect handlers; both are held (concurrency limit 0) while processing is paused. */
@@ -246,15 +254,26 @@ export class DshExecutor implements Executor {
   }
   /** Populates a newly accepted ticket's `execution` attributes (worktree name, workspace directory, and assignment text). */
   prepare(ticket: Ticket, outcome: Extract<AssessmentOutcome, { kind: 'accept' }>): Ticket {
-    return { ...ticket, execution: ticketExecution(ticket, outcome, this.host.store.settings(), this.host.machine.stateDir) }
+    return { ...ticket, execution: ticketExecution(ticket, outcome, this.host.store.settings(), this.host.machine.stateDir,
+      this.host.repository(sourceTrigger(this.host, ticket))) }
   }
   /**
    * Runs the configured `executor.prepare` command for a new ticket workspace in its parent directory with the ticket's
    * execution environment variables, then verifies the directory as the worker sees it.
+   * With several repositories the command clones one when it is first needed, so those for the same repository run one after another.
    * A failed prepare command throws `PrepareFailed`, which is not retried automatically; an empty directory it left is removed, a non-empty one kept.
    * @throws PrepareFailed with the command's output when the prepare command fails.
    */
   private async prepareDirectory(ticket: Ticket): Promise<void> {
+    const repository = ticket.execution?.repository?.toLowerCase()
+    if (!repository || !this.host.severalRepositories()) { await this.runPrepare(ticket); return }
+    const turn = (this.prepares.get(repository) ?? Promise.resolve()).then(() => this.runPrepare(ticket))
+    // The next one runs whether or not this one works, and the last one leaves nothing behind.
+    const settled: Promise<void> = turn.catch(() => {}).then(() => { if (this.prepares.get(repository) === settled) this.prepares.delete(repository) })
+    this.prepares.set(repository, settled)
+    await turn
+  }
+  private async runPrepare(ticket: Ticket): Promise<void> {
     const directory = ticket.execution?.directory ?? ''
     await mkdir(dirname(directory), { recursive: true })
     const command = this.host.store.settings().executor.prepare.trim()
@@ -269,6 +288,20 @@ export class DshExecutor implements Executor {
       })
     await mkdir(directory, { recursive: true })
     await verifyDirectory(directory, this.host.context.subprocess, this.host.lifetime)
+  }
+  /**
+   * Refuses a directory that holds another repository than it should: a prepare command written for one repository checks that
+   * one out for every ticket, and a worker would push to the wrong place. Checked at each launch, since a directory that
+   * exists is not prepared again. The default repository is left alone, whose clone may have a mirror as its origin.
+   * @throws PrepareFailed when the directory's `origin` is another repository.
+   */
+  private async verifyRepository(directory: string, repository: string | undefined): Promise<void> {
+    if (!repository || this.host.isDefaultRepository(repository)) return
+    const origin = await originRepository(directory, this.host.context.subprocess, this.host.lifetime)
+    if (origin && !sameName(origin, repository)) {
+      throw new PrepareFailed(`The prepare command checked out ${origin} where ${repository} belongs. Make it use the clone of `
+        + `$DSH_SUPERAGENT_GITHUB_REPOSITORY, as docs/006-deployment.md shows, then remove ${directory} and retry.`)
+    }
   }
   /** Enqueues a `launch` effect for an accepted or resumed assignment; launches start in queue order as worker slots free up. */
   start(ticket: Ticket, assignment: Assignment): void {
@@ -447,6 +480,7 @@ export class DshExecutor implements Executor {
       await this.prepareDirectory(ticket)
       if (!current()) return
     }
+    await this.verifyRepository(workspace, ticket.execution?.repository)
     if (!current()) return
     const sessionId = workerSessionId(ticket.id)
     const agent = await this.host.sessions.ensure(sessionId, workspace, ticket.title, 'worker')

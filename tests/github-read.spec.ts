@@ -32,6 +32,10 @@ it('reads any requested PR’s CI on demand without restricting the author', asy
   const gh = vi.spyOn(commands, 'gh').mockResolvedValueOnce({ head: { sha: 'abc' }, user: { login: 'another-author' } }).mockResolvedValueOnce([{ check_runs: [] }])
   vi.spyOn(commands, 'pages').mockResolvedValue([])
   expect(await readGithub(commands, 'github/pulls/123/checks')).toEqual({ head: 'abc', checks: [], statuses: [] })
+  // A worker in another repository must say which #123 it means.
+  const home = { name: 'acme/always-on', key: 'acme/always-on' }
+  await expect(readGithub(commands, 'github/pulls/123/checks', home)).rejects.toThrow('github/acme/always-on/pulls/123/checks')
+  await expect(readGithub(commands, 'github/acme/secret/pulls/123', home)).rejects.toThrow('not on the GitHub Source')
   expect(gh).toHaveBeenCalledTimes(2)
 })
 

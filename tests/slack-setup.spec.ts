@@ -16,7 +16,7 @@ it('checks each minute whether an unreachable Slack answers, and restarts once w
   let refusals = 2, checks = 0, on = (_check: number) => true, loads = () => {}
   fakeSlack({ 'auth.test': () => refusals-- > 0 ? new Response('', { status: 503 }) : identity, 'apps.connections.open': () => ({ url: 'wss://x.slack.com/' }) })
   const restart = vi.fn(), known = vi.fn<(bot: KnownSlackBot) => void>(), lifetime = new AbortController()
-  const setup = new Setup({ context: { logger: { warn: vi.fn() } } as never, machine: testMachine(), lifetime: lifetime.signal, restart, assertLoadable: () => { loads() }, slackEnabled: () => { checks++; return on(checks) }, knownSlack: { get: () => undefined, set: known } })
+  const setup = new Setup({ context: { logger: { warn: vi.fn() } } as never, machine: testMachine(), lifetime: lifetime.signal, restart, assertLoadable: () => { loads() }, slackEnabled: () => { checks++; return on(checks) }, knownSlack: { get: () => undefined, set: known }, knownRepositories: { get: () => ({}), set: () => {} } })
   const { botTokenFile, appTokenFile } = slackBot()
   const wait = () => (setup as unknown as { awaitSlack(config: unknown): Promise<void> }).awaitSlack({ botTokenFile, appTokenFile })
   await wait()

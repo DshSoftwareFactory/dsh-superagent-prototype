@@ -161,8 +161,8 @@ beforeEach(async () => {
   answers = {
     [`git -C ${directory} rev-parse --show-toplevel`]: `${directory}\n`,
     [`git -C ${directory} remote get-url --push origin`]: 'https://github.com/acme/widgets.git\n',
-    [`${AGENT()} api user`]: '{"login":"agent-bot","id":7}', [`${AGENT()} api repos/acme/widgets --jq {name: .full_name, push: .permissions.push}`]: '{"name":"acme/widgets","push":true}\n',
-    [`${OTHER()} api user`]: '{"login":"agent-bot","id":7}', [`${OTHER()} api repos/acme/widgets --jq {name: .full_name, push: .permissions.push}`]: '{"name":"acme/widgets","push":true}\n',
+    [`${AGENT()} api user`]: '{"login":"agent-bot","id":7}', [`${AGENT()} api repos/acme/widgets --jq {id: .id, name: .full_name, push: .permissions.push, archived: .archived}`]: '{"id":1,"name":"acme/widgets","push":true}\n',
+    [`${OTHER()} api user`]: '{"login":"agent-bot","id":7}', [`${OTHER()} api repos/acme/widgets --jq {id: .id, name: .full_name, push: .permissions.push, archived: .archived}`]: '{"id":1,"name":"acme/widgets","push":true}\n',
     [`${BOT()} auth status`]: JSON.stringify({ appId: 'cli_bot', brand: 'feishu', identities: { bot: { status: 'ready' } } }),
     [`${BOT()} config strict-mode`]: 'strict-mode: bot (source: profile)',
     [`${BOT()} api GET /open-apis/bot/v3/info --as bot --format ndjson`]: '{"bot":{"open_id":"ou_bot"},"code":0,"msg":"ok"}',
@@ -910,9 +910,9 @@ it('reports each setup problem where the operator fixes it, and checks the agent
     await next.ready
     expect(next.setupProblem).toMatchObject({ place, code, values })
   }
-  answers[`${AGENT()} api repos/acme/widgets --jq {name: .full_name, push: .permissions.push}`] = '{"name":"acme/widgets","push":false}\n'
+  answers[`${AGENT()} api repos/acme/widgets --jq {id: .id, name: .full_name, push: .permissions.push, archived: .archived}`] = '{"id":1,"name":"acme/widgets","push":false}\n'
   await needs('github', 'repositoryReadOnly', { account: 'agent-bot', repository: 'acme/widgets' })
-  answers[`${AGENT()} api repos/acme/widgets --jq {name: .full_name, push: .permissions.push}`] = '{"name":"acme/widgets","push":true}\n'
+  answers[`${AGENT()} api repos/acme/widgets --jq {id: .id, name: .full_name, push: .permissions.push, archived: .archived}`] = '{"id":1,"name":"acme/widgets","push":true}\n'
   // The agent CLI runs in the workers' environment: without the shims on PATH.
   const check = subprocess.spawn.mock.calls.map(([spec]) => spec.argv).find(argv => argv.includes(AGENT()))!
   expect(check[0]).toBe('env')
@@ -930,6 +930,68 @@ it('reports each setup problem where the operator fixes it, and checks the agent
   expect(next.configured()).toBe(true)
   expect(next.deployment.feishu).toBeUndefined()
   expect(next.feishuProblem).toMatchObject({ place: 'feishu', code: 'feishuUserIdentity', values: { mode: 'off' } })
+})
+
+describe('with several repositories', () => {
+  const ALWAYS_ON = 'acme/always-on'
+  const ORIGIN = 'git remote get-url origin'
+  async function several() {
+    answers[`${AGENT()} api repos/${ALWAYS_ON} --jq {id: .id, name: .full_name, push: .permissions.push, archived: .archived}`] = `{"id":2,"name":"${ALWAYS_ON}","push":true}\n`
+    await restart({}, { github: { repositories: [{ id: ALWAYS_ON }] } })
+    await runtime.ready
+    runtime.sources.register(feishuKind); runtime.sources.register(githubKind)
+    const mention = commentTrigger({ id: 1, body: '@agent-bot fix it', user: { login: 'alice' }, html_url: `https://github.com/${ALWAYS_ON}/pull/42#issuecomment-1`,
+      created_at: '2026-09-09T00:00:00Z' }, { repository: runtime.deployment.repositories[1]!, number: 42, isPr: true }, 'conversation', 'agent-bot')
+    return acceptedTicket(mention)
+  }
+  const environment = (id: string) => Object.fromEntries(runtime.ticketEnvironment(runtime.store.tickets.get(id)!).map(item => [item.key, item.value]))
+  it('works in the repository the request came from, and takes a PR in another one as a prerequisite', async () => {
+    answers[ORIGIN] = `https://github.com/${ALWAYS_ON}.git\n`
+    const { ticket, sessionId } = await several()
+    expect(ticket.execution).toMatchObject({ repository: ALWAYS_ON })
+    expect(environment(ticket.id)).toMatchObject({ DSH_SUPERAGENT_GITHUB_REPOSITORY: ALWAYS_ON, DSH_SUPERAGENT_GITHUB_REPOSITORIES: `acme/widgets ${ALWAYS_ON}`,
+      DSH_SUPERAGENT_GITHUB_NUMBER: '42', DSH_SUPERAGENT_GITHUB_PR_HEAD: 'refs/pull/42/head' })
+    await runtime.idle()
+    expect(runtime.store.tickets.get(ticket.id)!.assignments[0]).toMatchObject({ state: 'running' })
+    expect(await runTool(sessionId, 'orchestrator_report', { state: 'progress', summary: 'opened', pr_number: 15, pr_repository: 'acme/widgets' }))
+      .toMatchObject({ pull_request: { repository: 'acme/widgets', number: 15, role: 'prerequisite', state: 'open' } })
+    expect(runtime.store.tickets.get(ticket.id)!.follows).toEqual([{ thread: 'github:15', own: true, prerequisite: true }])
+    await expect(runTool(sessionId, 'orchestrator_report', { state: 'progress', summary: 'x', pr_number: 1, pr_repository: 'acme/secret' })).rejects.toThrow('not on the GitHub Source\'s list')
+    // A bare number could be either repository's.
+    await expect(runTool(sessionId, 'orchestrator_thread_follow', { thread: 'github:7', reason: 'x' })).rejects.toThrow(`write ${ALWAYS_ON}#7`)
+    expect(await runTool(sessionId, 'orchestrator_thread_follow', { thread: 'github:Acme/Always-On#7', reason: 'x' })).toMatchObject({ thread: `github:${ALWAYS_ON}#7` })
+    await expect(runTool(sessionId, 'orchestrator_read', { resource: 'github/pulls/7' })).rejects.toThrow(`github/${ALWAYS_ON}/pulls/7`)
+  })
+  it('prepares the same repository one Ticket after another, and different ones side by side', async () => {
+    await several()
+    await runtime.idle()
+    const executor = runtime.executor as unknown as { prepareDirectory(ticket: object): Promise<void>; runPrepare(ticket: { id: string }): Promise<void> }
+    const ends = new Map<string, () => void>(), started: string[] = []
+    vi.spyOn(executor, 'runPrepare').mockImplementation(({ id }) => new Promise(resolve => { started.push(id); ends.set(id, resolve) }))
+    const prepare = (id: string, repository: string) => executor.prepareDirectory({ id, execution: { repository } })
+    const all = [prepare('a', ALWAYS_ON), prepare('b', 'Acme/Always-On'), prepare('c', 'acme/widgets')]
+    await vi.waitFor(() => expect(started.sort()).toEqual(['a', 'c']))
+    ends.get('a')!()
+    await vi.waitFor(() => expect(started).toContain('b'))
+    ends.get('b')!(); ends.get('c')!()
+    await Promise.all(all)
+  })
+  it('fails a ticket whose prepare command checked out another repository, before its worker could push there', async () => {
+    answers[ORIGIN] = 'git@github.com:acme/widgets.git\n'
+    const { ticket } = await several()
+    await vi.waitFor(() => expect(runtime.store.tickets.get(ticket.id)!.assignments[0]!.report).toMatchObject({ state: 'failed',
+      summary: expect.stringContaining(`The prepare command checked out acme/widgets where ${ALWAYS_ON} belongs`) }))
+    expect(agents.has(`worker-${ticket.id}`)).toBe(false)
+  })
+  it('keeps the first repository\'s numbers and restarts when the list changes, which only the panel does', async () => {
+    await several()
+    expect(runtime.store.get(KV.github.repositories)).toEqual({ 1: { key: '', name: 'acme/widgets' }, 2: { key: ALWAYS_ON, name: ALWAYS_ON } })
+    const save = (config: object, origin: SettingsOrigin) => runtime.settings.save('source:github',
+      { enabled: true, config: { ...runtime.store.settings().sources.github!.config, ...config } }, runtime.store.blockRevision('source:github'), origin)
+    await expect(save({ repositories: [] }, 'tool')).rejects.toThrow('can only be changed in the management panel')
+    await expect(save({ repositories: [{ id: 'acme/gone' }] }, 'panel')).rejects.toMatchObject({ code: 'repositoryUnreported' })
+    expect(await save({ repositories: [] }, 'panel')).toMatchObject({ saved: true, restarting: true })
+  })
 })
 
 it('reports a failure to write the agent environment as environmentFailed and leaves this process\'s environment as it was', async () => {
@@ -951,7 +1013,7 @@ it('checks only the account a Source save changes, so a problem setup has elsewh
   await next.ready
   expect(next.feishuProblem).toMatchObject({ code: 'feishuUserIdentity' })
   next.sources.register(feishuKind); next.sources.register(githubKind)
-  answers[`${OTHER()} api repos/acme/widgets --jq {name: .full_name, push: .permissions.push}`] = '{"name":"acme/widgets","push":true}\n'
+  answers[`${OTHER()} api repos/acme/widgets --jq {id: .id, name: .full_name, push: .permissions.push, archived: .archived}`] = '{"id":1,"name":"acme/widgets","push":true}\n'
   const github = next.settings.block('source:github')
   const value = github.value as { enabled: boolean; config: Record<string, unknown> }
   expect(await next.settings.save('source:github', { ...value, config: { ...value.config, cli: OTHER() } }, github.revision, 'panel'))
@@ -974,10 +1036,10 @@ it('checks a changed account CLI before saving it, restarts after the save, and 
   const save = (config: Record<string, unknown>, origin: SettingsOrigin = 'panel') => runtime.settings.save('source:github',
     { enabled: true, config: { ...runtime.store.settings().sources.github!.config, ...config } }, runtime.store.blockRevision('source:github'), origin)
   await expect(save({ cli: OTHER() }, 'tool')).rejects.toThrow('can only be changed in the management panel')
-  answers[`${OTHER()} api repos/acme/widgets --jq {name: .full_name, push: .permissions.push}`] = '{"name":"acme/widgets","push":false}\n'
+  answers[`${OTHER()} api repos/acme/widgets --jq {id: .id, name: .full_name, push: .permissions.push, archived: .archived}`] = '{"id":1,"name":"acme/widgets","push":false}\n'
   await expect(save({ cli: OTHER() })).rejects.toMatchObject({ code: 'repositoryReadOnly', values: { account: 'agent-bot' } })
   expect(restarts).not.toHaveBeenCalled()
-  answers[`${OTHER()} api repos/acme/widgets --jq {name: .full_name, push: .permissions.push}`] = '{"name":"acme/widgets","push":true}\n'
+  answers[`${OTHER()} api repos/acme/widgets --jq {id: .id, name: .full_name, push: .permissions.push, archived: .archived}`] = '{"id":1,"name":"acme/widgets","push":true}\n'
   expect(await save({ cli: OTHER() })).toMatchObject({ saved: true, restarting: true })
   await vi.waitFor(() => expect(restarts).toHaveBeenCalledTimes(1))
   // Other fields of the Source take effect without a restart.

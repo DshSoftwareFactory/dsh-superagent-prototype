@@ -5,6 +5,7 @@ import { CliError } from '../infra/commands.ts'
 import { sameName } from '../infra/text.ts'
 import type { SourceContext } from './host.ts'
 import type { ChannelLink, ChannelLinks } from './kind.ts'
+import { repositoryOf, shortName } from './github-repository.ts'
 import { githubAddress, githubPage } from './github-trigger.ts'
 
 const CommentSchema = z.looseObject({
@@ -16,13 +17,16 @@ const gone = (error: unknown): boolean => error instanceof CliError
 const missing = (error: unknown): boolean => error instanceof CliError && (error.code === 404 || error.code === 410)
 /** Posts a comment or review-thread reply with an embedded HTML marker so retries do not create duplicate comments. */
 export async function sendGithub(host: Pick<SourceContext, 'commands'>, message: OutboundMessage): Promise<'sent' | 'gone'> {
-  const { commands } = host
-  const { repository, github } = commands.deployment
+  const { repositories, github } = host.commands.deployment
   const number = Number(message.channel.address.number)
   if (!number) throw new Error('Missing GitHub reply target')
+  const repository = repositoryOf(repositories, message.channel.address.repository)
+  // The repository left the list, so nothing is written there any more.
+  if (!repository) return 'gone'
+  const commands = host.commands.for(repository.name)
   try {
     // Retained trigger URLs also route replies queued before thread-aware delivery.
-    const address = githubAddress(message.channel.address.url ?? '', repository)
+    const address = githubAddress(message.channel.address.url ?? '', repository.name)
     let rootId: number | undefined
     if (address?.pr && address.discussion && address.number === number) {
       // Fall back to a top-level PR comment if the target inline review comment was deleted.
@@ -44,9 +48,10 @@ export async function sendGithub(host: Pick<SourceContext, 'commands'>, message:
   }
 }
 export function githubLink(address: Record<string, string>, links: ChannelLinks): ChannelLink {
-  const number = address.number ?? ''
-  const review = !!links.repository && !!githubAddress(address.url ?? '', links.repository)?.discussion
-  return { url: address.url ?? (links.repository ? githubPage(links.repository, Number(number)) : ''),
-    label: review ? { zh: `GitHub #${number} 的 review 讨论`, en: `Review discussion on GitHub #${number}` }
-      : { zh: `GitHub #${number}`, en: `GitHub #${number}` } }
+  const repository = repositoryOf(links.repositories ?? [], address.repository)
+  const number = repository ? shortName(repository, Number(address.number)) : `${address.repository ?? ''}#${address.number ?? ''}`
+  const review = !!repository && !!githubAddress(address.url ?? '', repository.name)?.discussion
+  return { url: address.url ?? (repository ? githubPage(repository.name, Number(address.number)) : ''),
+    label: review ? { zh: `GitHub ${number} 的 review 讨论`, en: `Review discussion on GitHub ${number}` }
+      : { zh: `GitHub ${number}`, en: `GitHub ${number}` } }
 }

@@ -3,6 +3,7 @@ import { z } from 'zod'
 import type { ThreadFact } from '../core/index.ts'
 import { validItems, type Commands, type Tally } from '../infra/commands.ts'
 import { CommentSchema, IssueSchema, isHumanLogin, reviewPlace, type GithubComment } from './github-trigger.ts'
+import { repositoryOf, type Repository } from './github-repository.ts'
 import type { ContextMessage, ThreadContext } from './kind.ts'
 
 const CheckSchema = z.looseObject({ name: z.string(), status: z.string(), conclusion: z.string().nullable() })
@@ -44,6 +45,8 @@ export function ciFact(counts: { failed: number; running: number }): ThreadFact 
   return { label: 'CI', value: { zh: '通过', en: 'passed' } }
 }
 
+/** The resource of an Issue, PR or commit, which names its repository unless it is the first one. */
+export const githubResource = (repository: Repository, path: string): string => `github/${repository.key ? `${repository.name}/` : ''}${path}`
 /** Reads a non-hidden file or directory listing from the repository's default branch via the GitHub API; hidden entries and `node_modules` are rejected. */
 export async function readRepositoryPath(commands: Commands, path: string, kind: 'file' | 'directory'): Promise<string> {
   const parts = path.split('/').filter(part => part && part !== '.')
@@ -98,14 +101,24 @@ function threadMessages(thread: GithubComment[], id: (comment: GithubComment) =>
 /**
  * Reads an Issue or PR, a page of its comments or reviews, a review thread, or a CI snapshot as model-facing
  * `{ id, from, at, text, reply_to?, path?, line?, url }` messages rather than raw GitHub API records.
+ * @param home - the repository the reader works in: unless it is the first one, which a resource without a name means, such a
+ * resource is refused, since its number would read another repository's Issue.
  */
-export async function readGithub(commands: Commands, resource: string): Promise<unknown> {
+export async function readGithub(all: Commands, resource: string, home?: Repository): Promise<unknown> {
+  const named = /^github\/([^/]+\/[^/]+)\/((?:issues|pulls|commits)\/.+)$/.exec(resource)
+  const path = named?.[2] ?? resource.slice('github/'.length)
+  if (!named && home?.key) throw new Error(`Name the repository: ${githubResource(home, path)} for this ticket's`)
+  const repository = repositoryOf(all.deployment.repositories, named?.[1])
+  if (!repository) throw new Error(`${named?.[1] ?? 'The first repository'} is not on the GitHub Source's list`)
+  return readRepository(all.for(repository.name), path, section => githubResource(repository, section))
+}
+async function readRepository(commands: Commands, resource: string, qualified: (path: string) => string): Promise<unknown> {
   // A commit's CI, such as the default branch's, which no PR names.
-  const commit = /^github\/commits\/([0-9a-f]{7,40})\/checks$/.exec(resource)
+  const commit = /^commits\/([0-9a-f]{7,40})\/checks$/.exec(resource)
   if (commit) return pullChecks(commands, commit[1]!)
-  const match = /^github\/(issues|pulls)\/([1-9]\d*)(?:\/(comments|reviews|checks|thread)(?:\/([1-9]\d*))?)?$/.exec(resource)
+  const match = /^(issues|pulls)\/([1-9]\d*)(?:\/(comments|reviews|checks|thread)(?:\/([1-9]\d*))?)?$/.exec(resource)
   if (!match) {
-    throw new Error('Use github/issues/<number>, github/pulls/<number>, or append /comments/<page>, /reviews/<page>, /thread/<comment-id> or /checks; or github/commits/<sha>/checks')
+    throw new Error('Use github/issues/<number>, github/pulls/<number>, or append /comments/<page>, /reviews/<page>, /thread/<comment-id> or /checks; or github/commits/<sha>/checks; with <owner>/<name>/ after github/ for another repository')
   }
   const [, kind, number, section, page = '1'] = match
   if (kind === 'issues' && (section === 'reviews' || section === 'checks' || section === 'thread')) {
@@ -137,7 +150,7 @@ export async function readGithub(commands: Commands, resource: string): Promise<
     ? githubMessage({ ...item, created_at: item.submitted_at ?? item.created_at }, reviewText(item), String(item.id))
     : { ...githubMessage(item, item.body ?? '', String(item.id)), ...item.in_reply_to_id ? { reply_to: String(item.in_reply_to_id) } : {} })
   return { messages, ...tally.skipped ? { skipped: tally.skipped } : {},
-    ...listed.length === 20 ? { next_resource: `github/${kind}/${number}/${section}/${Number(page) + 1}` } : {} }
+    ...listed.length === 20 ? { next_resource: qualified(`${kind}/${number}/${section}/${Number(page) + 1}`) } : {} }
 }
 /** Reads one page of an Issue or PR conversation (with the Issue/PR description first on page 1), using comment URLs as message IDs. */
 async function conversationPage(commands: Commands, number: number, page: number) {
@@ -158,13 +171,16 @@ async function conversationPage(commands: Commands, number: number, page: number
  */
 export const githubThreadContext: ThreadContext<unknown> = {
   messageId: trigger => trigger.url ?? '',
-  read: async (commands, trigger, part, cursor) => {
+  read: async (all, trigger, part, cursor) => {
     // The default branch's CI has no conversation; its Trigger is its context.
     if (typeof trigger.meta.branch === 'string') {
       const message = { id: trigger.url ?? trigger.id, from: 'CI', at: trigger.at, text: trigger.text, bot: true as const }
       return { messages: [message], body: { status: 'branch_ci', messages: [message] }, status: 'branch_ci' }
     }
     const number = Number(trigger.meta.number)
+    const repository = repositoryOf(all.deployment.repositories, trigger.meta.repository)
+    if (!repository) throw new Error('The repository is not on the GitHub Source\'s list')
+    const commands = all.for(repository.name)
     if (trigger.meta.kind === 'inline' && typeof trigger.meta.commentId === 'number') {
       const thread = await reviewThread(commands, number, trigger.meta.commentId)
       const messages = threadMessages(thread, item => item.html_url ?? String(item.id))

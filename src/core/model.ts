@@ -328,7 +328,8 @@ export interface Ticket {
 export interface Follow { thread: string; own: boolean; prerequisite?: true; closed?: { at: string; outcome: 'merged' | 'closed' } }
 /** Whether a ticket only waits for a Thread to close, without a part in it. */
 export const waitsOnly = (follow: Follow): boolean => !!follow.prerequisite && !follow.own
-export interface Execution { name: string; directory: string; assignment: string }
+/** `repository` is the one the directory holds, by the name its Source gives it. */
+export interface Execution { name: string; directory: string; assignment: string; repository?: string }
 
 /** Whether a ticket is open: it has not ended. */
 export const liveTicket = (ticket: Pick<Ticket, 'ended'>): boolean => !ticket.ended

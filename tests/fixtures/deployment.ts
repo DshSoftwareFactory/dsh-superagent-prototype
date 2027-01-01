@@ -15,7 +15,7 @@ export const testMachine = (overrides: Partial<Machine> = {}): Machine => {
   }
 }
 export const testDeployment = (overrides: Partial<Deployment> = {}): Deployment => ({
-  ...testMachine(), repository: 'acme/widgets',
+  ...testMachine(), repository: 'acme/widgets', repositories: [{ name: overrides.repository ?? 'acme/widgets', key: '' }],
   github: { cli: '/bin/false', login: 'agent-bot', noreply: '7+agent-bot@users.noreply.github.com' },
   feishu: { cli: '/bin/false', botId: 'ou_bot', appId: 'cli_bot', brand: 'feishu', name: 'Widgets Bot' },
   ...overrides,

@@ -250,7 +250,7 @@ function initial(): PanelServer {
   return {
     health: {}, down: false, pending: 0, opened: [], requests: [], misuse: [], queued: new Set(), dropped: [], failing: [],
     setup: { machine: MACHINE, config: { dir: MACHINE.configDir, readOnly: false, readOnlyReason: null }, problem: null, feishuProblem: null, slackProblem: null,
-      accounts: { repository: 'acme/widgets', agent: 'agent-bot', feishu: { appId: 'cli_bot', brand: 'feishu', botId: 'ou_bot',
+      accounts: { repository: 'acme/widgets', repositories: [{ name: 'acme/widgets' }], agent: 'agent-bot', feishu: { appId: 'cli_bot', brand: 'feishu', botId: 'ou_bot',
         name: 'Widgets Bot' }, slack: null } },
     settings, revisions: { policy: 3, eval: 1, executor: 0 },
     prompts: { masterId: 'master', config: { dir: MACHINE.configDir, readOnly: false, readOnlyReason: null }, sections: TEAM_SECTIONS,

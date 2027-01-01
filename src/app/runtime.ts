@@ -34,7 +34,8 @@ import { registerHttp, type HttpHost } from './http.ts'
 import type { LinkTarget } from './views/records.ts'
 import { candidateCard, repliedTo, sourceLink, type LinkHost } from './links.ts'
 import { eventNotice, followupNotice } from './notices.ts'
-import { pullEndNotices } from '../sources/github-pull.ts'
+import { pullEndNotices, triggerRepository } from '../sources/github-pull.ts'
+import { sameName } from '../infra/text.ts'
 import { HealthBoard } from '../infra/health.ts'
 import { Outbox } from './outbox.ts'
 import { Passes } from './passes.ts'
@@ -106,7 +107,8 @@ export class Runtime extends Service implements SourceHost {
       const store = opened = this.store = new Store(join(machine.stateDir, 'orchestrator.sqlite'), report, config)
       const setup = this.setup = new Setup({ context: ctx, machine, lifetime: this.lifetime, restart,
         assertLoadable: () => { config.assertLoadable() }, slackEnabled: () => !!store.settings().sources.slack?.enabled,
-        knownSlack: { get: () => store.get(KV.slack.bot), set: bot => { store.set(KV.slack.bot, bot) } } })
+        knownSlack: { get: () => store.get(KV.slack.bot), set: bot => { store.set(KV.slack.bot, bot) } },
+        knownRepositories: { get: () => store.get(KV.github.repositories) ?? {}, set: known => { store.set(KV.github.repositories, known) } } })
       const deployed = () => setup.configured()
         ? environmentOf({ deployment: setup.deployment, sources: this.sources, settings: store.settings() }) : undefined
       const feishu = () => setup.configured() && !!setup.deployment.feishu, slack = () => setup.configured() && !!setup.deployment.slack
@@ -136,7 +138,10 @@ export class Runtime extends Service implements SourceHost {
         sourceHost: this, setup, requestPass: () => { this.passes.request() } })
       this.executor = new DshExecutor({ context: ctx, get engine() { return runtime.engine }, store, effects, health: board.claim('worker'), machine,
         lifetime: this.lifetime, sessions, closing: () => this.closing(), paused: () => this.paused(), environment, sourceLink: link,
-        repliedTo: trigger => repliedTo({ store, sources }, trigger) })
+        repliedTo: trigger => repliedTo({ store, sources }, trigger),
+        repository: trigger => (triggerRepository(setup.deployment.repositories, trigger) ?? setup.deployment.repositories[0]!).name,
+        isDefaultRepository: name => sameName(name, setup.deployment.repository),
+        severalRepositories: () => setup.deployment.repositories.length > 1 })
       this.assessor = new MasterAssessor({ get engine() { return runtime.engine }, commands, get deployment() { return setup.deployment }, effects,
         settings: () => store.settings(), paused: () => this.paused(), threadContext: trigger => sources.threadContext(trigger),
         deliver: (id, text) => sessions.prompt(masterId, id, text, 'steer'), candidateCard: candidate => candidateCard(links, candidate) })
@@ -157,7 +162,7 @@ export class Runtime extends Service implements SourceHost {
           const ended = event.type === 'ticket.ended' ? store.tickets.get(event.data.ticketId) : undefined
           if (ended && setup.configured()) {
             const request = store.triggers.get(ended.origin.triggerId)?.text ?? ''
-            for (const message of pullEndNotices(ended, request, setup.deployment.repository)) outbox.send(message)
+            for (const message of pullEndNotices(ended, request, setup.deployment.repositories)) outbox.send(message)
           }
         } })
       // Update the `evals` health entry on every pass if an evaluation failed as unavailable within the last hour.
@@ -194,7 +199,7 @@ export class Runtime extends Service implements SourceHost {
   get slackProblem(): SetupProblem | undefined { return this.setup.slackProblem }
   links(): LinkTarget {
     const resolved = this.setup.configured() ? this.setup.deployment : undefined
-    const links = resolved ? { repository: resolved.repository, ...(resolved.feishu ? { feishu: resolved.feishu } : {}),
+    const links = resolved ? { repositories: resolved.repositories, ...(resolved.feishu ? { feishu: resolved.feishu } : {}),
       ...(resolved.slack ? { slack: resolved.slack } : {}) } : {}
     return channel => this.sources.link(channel, links)
   }
