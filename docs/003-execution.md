@@ -134,7 +134,7 @@ Work sometimes has to wait for another pull request to merge first. The Executor
 
 When a prerequisite merges, or closes without merging, the Ticket gets an Input and its Executor goes on in the same Session. That Input counts as what the Ticket waited for, so it also reaches an Executor that reported `blocked` or `failed`. A restart or a retry delivers it again if the Executor had not read it.
 
-A `ready` Report on a Ticket that has only prerequisites asks people to review them. It does not end the Ticket while one is open or its close is unread; afterwards it ends the Ticket as completed.
+A `ready` Report on a Ticket that has only prerequisites asks people to review them. It does not end the Ticket while one is open or its close is unread; afterwards it ends the Ticket as completed. A `ready` Report that names a prerequisite which ended before the Ticket followed it is refused: nothing would wake the Executor, so it is told to go on at once.
 
 The Ticket's own prerequisites are subscribed to like its other pull requests. Merging one must not close the Issue the Ticket started on, so on the next poll every closing reference to that Issue in its description, such as `Fixes #<number>`, becomes `Part of #<number>`. Closing keywords in commit messages cannot be changed this way; the Executor is told not to write them.
 
