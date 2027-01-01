@@ -409,6 +409,13 @@ it('tells a worker at once that the prerequisite it reports has merged already',
   expect(await runTool(sessionId, 'orchestrator_report', { state: 'progress', summary: 'waiting for the release', pr_number: 16, pr_role: 'prerequisite' }))
     .toMatchObject({ pull_request: { number: 16, role: 'prerequisite', state: 'merged' } })
   expect(runtime.store.tickets.get(ticket.id)).not.toHaveProperty('follows')
+  // Ready would end the ticket before the work that follows the merge.
+  const ready = { state: 'ready', summary: 'needs a review; the bump follows', pr_number: 16, pr_role: 'prerequisite' }
+  await expect(runTool(sessionId, 'orchestrator_report', ready)).rejects.toThrow('PR acme/widgets#16 has merged already')
+  expect(runtime.store.tickets.get(ticket.id)).not.toHaveProperty('ended')
+  expect(runtime.store.tickets.get(ticket.id)!.assignments[0]!.report).toMatchObject({ state: 'progress' })
+  await runTool(sessionId, 'orchestrator_report', { state: 'ready', summary: 'bumped' })
+  expect(runtime.store.tickets.get(ticket.id)).toMatchObject({ ended: { outcome: 'completed' } })
 })
 
 it('lists each ticket with the Threads it subscribes to, as their Sources describe them', async () => {
