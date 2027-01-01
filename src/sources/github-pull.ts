@@ -72,6 +72,23 @@ export function claimPull(ctx: SourceContext, ticketId: string, pr: Pull, role?:
   return undefined
 }
 /**
+ * What a worker should know about the open PR it just reported (see `claimPull`), which the report does not refuse: that only
+ * the end of a prerequisite by its own account reaches it, as its branch is not the ticket's, or that a deliverable which was
+ * a prerequisite before (`was`) still leaves the Issue the ticket started on open.
+ */
+export function claimNote(ctx: SourceContext, ticketId: string, pr: Pull, was?: PullRole): string | undefined {
+  const ticket = ctx.tickets.get(ticketId)
+  const follow = ticket?.follows?.find(item => item.thread === `${SOURCE}:${pr.number}`)
+  if (!ticket || !follow || pr.state !== 'open') return undefined
+  if (waitsOnly(follow)) {
+    return agentPull(pr, ctx.deployment) && !ticketBranch(ticket, pr.head.ref) ? 'Only the end of this PR reaches you, not its reviews or CI, since its branch is not this ticket\'s. '
+      + `If you opened it for this ticket, open it again from a branch whose last path segment is ${ticket.execution?.name}, such as prep/${ticket.execution?.name}, and report that one` : undefined
+  }
+  const issue = originIssue(ctx, ticket)
+  return was === 'prerequisite' && !follow.prerequisite && issue && leavesOpen(pr.body, issue)
+    ? `Its description refers to #${issue} without closing it: if its merge completes that Issue, write Closes #${issue} there instead` : undefined
+}
+/**
  * Reconciles a polled PR's open/merged/closed state and auto-merge fact with any bound or branch-matching ticket.
  * An open agent PR auto-binds to the single open ticket on its branch unless that ticket already has another open PR as its
  * deliverable (which only the Executor's report changes).
@@ -97,23 +114,27 @@ export function originIssue(ctx: Pick<SourceContext, 'triggers'>, ticket: Pick<T
   const number = trigger.meta.number
   return typeof number === 'number' && Number.isInteger(number) && number > 0 ? number : undefined
 }
+/** How a PR's body names an Issue: `#n`, `owner/name#n` or its URL. */
+const issueReference = (issue: number): string =>
+  `(?:(?:[\\w.-]+/[\\w.-]+)?#${issue}(?!\\d)|https://github\\.com/[\\w.-]+/[\\w.-]+/issues/${issue}(?!\\d))`
+const CLOSING = '\\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\\b\\s*:?\\s*'
+const closes = (body: string, issue: number): boolean => new RegExp(CLOSING + issueReference(issue), 'i').test(body)
+/** Whether a PR's body says with `Refs #n` or `Part of #n`, and no closing keyword, that it resolves the Issue only in part. */
+const leavesOpen = (body: string | null | undefined, issue: number): boolean => !closes(body ?? '', issue)
+  && new RegExp(`\\b(?:refs?|part of)\\b\\s*:?\\s*${issueReference(issue)}`, 'i').test(body ?? '')
 /**
  * The PR body with a `Closes #<issue>` line appended, so merging the PR into the default branch closes the Issue; undefined
  * when the body already names the Issue with a GitHub closing keyword (by `#n`, `owner/name#n` or Issue URL), or opts out
- * with `Refs #n` / `Part of #n` because the PR resolves the Issue only in part.
+ * (see `leavesOpen`).
  */
 export function closingBody(body: string | null | undefined, issue: number): string | undefined {
-  const ref = `(?:[\\w.-]+/[\\w.-]+)?#${issue}(?!\\d)|https://github\\.com/[\\w.-]+/[\\w.-]+/issues/${issue}(?!\\d)`
   const text = body ?? ''
-  if (new RegExp(`\\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\\b\\s*:?\\s*(?:${ref})`, 'i').test(text)) return undefined
-  if (new RegExp(`\\b(?:refs?|part of)\\b\\s*:?\\s*(?:${ref})`, 'i').test(text)) return undefined
+  if (closes(text, issue) || leavesOpen(text, issue)) return undefined
   return `${text.trimEnd()}${text.trim() ? '\n\n' : ''}Closes #${issue}`
 }
 /** A prerequisite's body whose closing references to the Issue, anywhere in it, became `Part of`; undefined without one. */
 function partialBody(body: string | null | undefined, issue: number): string | undefined {
-  const closing = new RegExp(`\\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\\b\\s*:?\\s*((?:[\\w.-]+/[\\w.-]+)?#${issue}(?!\\d)`
-    + `|https://github\\.com/[\\w.-]+/[\\w.-]+/issues/${issue}(?!\\d))`, 'gi')
-  const text = body ?? '', partial = text.replace(closing, 'Part of $1')
+  const text = body ?? '', partial = text.replace(new RegExp(`${CLOSING}(${issueReference(issue)})`, 'gi'), 'Part of $1')
   return partial === text ? undefined : partial
 }
 /**

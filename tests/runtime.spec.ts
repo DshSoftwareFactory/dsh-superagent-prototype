@@ -417,6 +417,35 @@ it('tells a worker at once that the prerequisite it reports has merged already',
   expect(runtime.store.tickets.get(ticket.id)).toMatchObject({ ended: { outcome: 'completed' } })
 })
 
+it('refuses ready on a merged PR of the ticket that the report makes a prerequisite', async () => {
+  const { ticket, sessionId } = await acceptedTicket()
+  const pr = { state: 'open', merged: false, user: { login: 'agent-bot' }, html_url: 'https://github.com/acme/widgets/pull/15',
+    head: { ref: `agent/${ticket.execution!.name}`, sha: 'abc', repo: { full_name: 'acme/widgets' } } }
+  vi.mocked(Commands.prototype.gh).mockImplementation(async () => pr)
+  await runTool(sessionId, 'orchestrator_report', { state: 'progress', summary: 'opened', pr_number: 15 })
+  const stored = runtime.store.tickets.get(ticket.id)!, closed = { at: new Date().toISOString(), outcome: 'merged' as const }
+  runtime.store.tickets.save({ ...stored, follows: stored.follows!.map(item => ({ ...item, closed })) })
+  Object.assign(pr, { state: 'closed', merged: true })
+  const report = { summary: 'the bump follows', pr_number: 15, pr_role: 'prerequisite' }
+  await expect(runTool(sessionId, 'orchestrator_report', { ...report, state: 'ready' })).rejects.toThrow('has merged already')
+  // Nothing of the refused report stays, its role included.
+  expect(runtime.store.tickets.get(ticket.id)!.follows).toEqual([expect.not.objectContaining({ prerequisite: true })])
+  expect(runtime.store.tickets.get(ticket.id)).not.toHaveProperty('ended')
+  expect(await runTool(sessionId, 'orchestrator_report', { ...report, state: 'progress' })).toMatchObject({ pull_request: { role: 'prerequisite', state: 'merged' } })
+})
+it('tells a worker when only the end of its prerequisite reaches it, as the branch is not the ticket\'s', async () => {
+  const { ticket, sessionId } = await acceptedTicket()
+  const { name } = ticket.execution!
+  const report = async (pr_number: number, login: string, ref: string) => {
+    vi.mocked(Commands.prototype.gh).mockImplementation(async () => ({ state: 'open', user: { login }, html_url: `https://github.com/acme/widgets/pull/${pr_number}`,
+      head: { ref, sha: 'abc', repo: { full_name: 'acme/widgets' } } }))
+    return (await runTool(sessionId, 'orchestrator_report', { state: 'progress', summary: 'opened', pr_number, pr_role: 'prerequisite' }) as { pull_request: object }).pull_request
+  }
+  expect(await report(15, 'agent-bot', `agent/${name}-prep`)).toMatchObject({ role: 'prerequisite', note: expect.stringContaining(`such as prep/${name}`) })
+  expect(await report(16, 'agent-bot', `prep/${name}`)).not.toHaveProperty('note')
+  expect(await report(17, 'release-bot', 'release')).not.toHaveProperty('note')
+})
+
 it('lists each ticket with the Threads it subscribes to, as their Sources describe them', async () => {
   const { sessionId, ticket } = await acceptedTicket()
   await runTool(sessionId, 'orchestrator_report', { state: 'progress', summary: 'pr open', pr_number: 42 })

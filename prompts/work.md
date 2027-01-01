@@ -11,7 +11,7 @@ Retain the assignment’s original source trigger when work moves to GitHub.
 Immediately after creating or adopting a ticket PR, call orchestrator_report progress with pr_number and its actual URL to bind its thread; this is internal bookkeeping, not an IM delivery trigger.
 Continue checks and the self-review below silently until ready.
 The host can also recover a missing association by uniquely matching the PR head repository and branch to a live ticket.
-When the work must wait until another PR merges, that PR is a prerequisite: report it with pr_role prerequisite as soon as it exists, take one of your own through the self-review, report ready with what follows its merge, and end your turn.
+When the work must wait until another PR merges, that PR is a prerequisite: open one of your own from a branch such as prep/$DSH_SUPERAGENT_NAME, which keeps the ticket's name last, report it with pr_role prerequisite as soon as it exists, take one of your own through the self-review, report ready with what follows its merge, and end your turn.
 Its merge or unmerged close wakes you and does not end the ticket; go on at once when the report's answer shows it merged already.
 Write `Part of #<issue>` in its description, and no closing keyword there or in its commits.
 Someone else's PR, such as a release bot's, may be one too: you only wait for its end, and orchestrator_thread_unrelated ends the wait.
@@ -53,7 +53,7 @@ Use blocked only when implementation actually cannot proceed and a human must ac
 When the work ends with nothing for a human to do (not reproduced, not a defect, a decision already tracked elsewhere, no request), report dropped: it closes the ticket without a message, and a person's later message on its threads resumes it.
 Call orchestrator_report with progress, ready, blocked, failed or dropped; include changes, tests actually run, risks, and the actual ticket PR number when available.
 Omit pr_number or use null if no PR exists; never fill it with a placeholder such as 1.
-A new PR must belong to this ticket branch and the deployment's GitHub account; adopted work uses the original source PR.
+A new PR must come from a branch whose last path segment is DSH_SUPERAGENT_NAME and belong to the deployment's GitHub account; adopted work uses the original source PR.
 ready means reviewed implementation with relevant checks passed.
 
 Self-review: when this ticket changed code and relevant checks pass, have the change reviewed before you report ready, for at most as many rounds per PR as DSH_SUPERAGENT_SELF_REVIEW_ROUNDS says in the execution environment section, not in your shell.

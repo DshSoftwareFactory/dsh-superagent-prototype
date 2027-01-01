@@ -6,7 +6,7 @@ import { KV } from '../src/kv.ts'
 import { apply as applyFeishu, pollThreads as pollFeishuThreads } from '../src/sources/feishu.ts'
 import { runFeishu } from '../src/sources/feishu-loops.ts'
 import { UserSchema, commentTrigger, githubAddress, githubChannel, issueTrigger, type GithubComment, type GithubIssue } from '../src/sources/github-trigger.ts'
-import { claimPull, closingBody, linkOriginIssue, observePull, pullEndNotices, pullOf, ticketBranch, type Pull } from '../src/sources/github-pull.ts'
+import { claimNote, claimPull, closingBody, linkOriginIssue, observePull, pullEndNotices, pullOf, ticketBranch, type Pull } from '../src/sources/github-pull.ts'
 import { ciCounts, ciFact, ciSummary } from '../src/sources/github-read.ts'
 import { apply as applyGithub, githubKind, pollFailure, pollRound } from '../src/sources/github.ts'
 import { pollThreads as pollGithubThreads } from '../src/sources/github.ts'
@@ -520,6 +520,13 @@ describe('github source', () => {
       expect(api.mock.calls[0]!.at(-1)).toBe(`body=${partial}`)
     }
     for (const body of ['Part of #7', 'Fixes #70', 'Prefixes #7']) expect(await linkOriginIssue(h, { ...pr, body }), body).toBe(false)
+    // As the deliverable after all it is to close the Issue again, which only the worker can judge.
+    const partial = { ...pr, body: 'Part of #7' }
+    expect(claimPull(h, 't7', partial, 'deliverable')).toBeUndefined()
+    expect(claimNote(h, 't7', partial, 'prerequisite')).toContain('write Closes #7')
+    expect(claimNote(h, 't7', partial, 'deliverable')).toBeUndefined()
+    expect(claimNote(h, 't7', { ...pr, body: 'Closes #7' }, 'prerequisite')).toBeUndefined()
+    expect(claimPull(h, 't7', pr, 'prerequisite')).toBeUndefined()
     // The deliverable on the same branch name is still found beside it, and has its own role.
     await observePull(h, agentsPull(41, 'agent/fix-7'))
     expect(h.store.tickets.get('t7')!.follows).toEqual([{ thread: 'github:40', own: true, prerequisite: true }, { thread: 'github:41', own: true }])
