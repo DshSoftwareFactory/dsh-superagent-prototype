@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { SENSITIVE_ENV_PATTERN, type SubprocessRuntime } from '@deepseek-ai/dsh-subprocess'
-import { GIT_LOCATION, agentVariables, credentialHelper, runAsWorker, verifyDirectory, withoutDirectory, workerBin, workerGitConfig, writeEnvironment }
+import { GIT_LOCATION, agentVariables, credentialHelper, originRepository, runAsWorker, verifyDirectory, withoutDirectory, workerBin, workerGitConfig, writeEnvironment }
   from '../src/infra/environment.ts'
 import { CliError } from '../src/infra/commands.ts'
 import { testDeployment } from './fixtures/deployment.ts'
@@ -23,6 +23,22 @@ const workerEnv = (env: Record<string, string | undefined>): Record<string, stri
 beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'environment-')); mkdirSync(join(dir, 'real')) })
 afterEach(() => { rmSync(dir, { recursive: true, force: true }) })
 
+it('reads which repository a checkout is of, and nothing from a checkout around the directory', async () => {
+  const subprocess = { spawn: ({ argv, cwd }: { argv: string[]; cwd: string }) => {
+    let stdout = ''
+    const done = exec(argv[0]!, argv.slice(1), { cwd, env: gitEnv() }).then(result => { stdout = result.stdout; return { exitCode: 0 } }, () => ({ exitCode: 1 }))
+    return { done, collected: { stdout: { readFrom: () => ({ text: stdout }) }, stderr: { readFrom: () => ({ text: '' }) } } }
+  } } as unknown as SubprocessRuntime
+  const origin = (path: string) => originRepository(path, subprocess, new AbortController().signal)
+  const repository = join(dir, 'checkout'), inner = join(repository, 'tickets', 'fix')
+  await exec('git', ['init', '-q', repository], { env: gitEnv() })
+  mkdirSync(inner, { recursive: true })
+  expect(await origin(repository)).toBeUndefined()
+  await exec('git', ['-C', repository, 'remote', 'add', 'origin', 'git@github.com:Acme/Widgets.js.git'], { env: gitEnv() })
+  expect(await origin(repository)).toBe('Acme/Widgets.js')
+  expect(await origin(inner)).toBeUndefined()
+  expect(await origin(join(dir, 'real'))).toBeUndefined()
+})
 describe('worker shims', () => {
   it('run a wrapper that calls `gh` by name without reaching the shim again, and keep the caller\'s other PATH entries', async () => {
     program(join(dir, 'real', 'gh'), 'echo "{\\"login\\":\\"agent-bot\\",\\"config\\":\\"$GH_CONFIG_DIR\\",\\"path\\":\\"$PATH\\"}"')

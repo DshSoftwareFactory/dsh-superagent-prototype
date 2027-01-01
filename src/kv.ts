@@ -42,6 +42,8 @@ export const KV = {
     pauseCopied: record<number>('pause-copied') },
   /** Sessions: prompt revisions each Session has worked under, ordered oldest first; the last entry (`.at(-1)`) is its active revision. */
   sessions: { prompts: family<number[], [session: string]>('session-prompts:') },
+  /** Executor: the directories of further repositories prepared for a ticket, each once its prepare command succeeded. */
+  executor: { checkouts: family<string[], [ticket: string]>('executor-checkouts:') },
   /** Schema 11 migration: legacy main-Session queues imported into the effect table. */
   queues: { relays: record<{ id: string; text: string }[]>('relay-queue'), unsubscribed: record<string[]>('subscription-results'),
     prompts: record<number | null>('prompt-notification'), settings: record<number | null>('settings-notification') },

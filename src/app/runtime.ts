@@ -36,7 +36,7 @@ import type { LinkTarget } from './views/records.ts'
 import { candidateCard, repliedTo, sourceLink, type LinkHost } from './links.ts'
 import { eventNotice, followupNotice } from './notices.ts'
 import { pullEndNotices, workRepository } from '../sources/github-pull.ts'
-import { repositoryOf } from '../sources/github-repository.ts'
+import { repositoryMeant, repositoryOf } from '../sources/github-repository.ts'
 import { HealthBoard } from '../infra/health.ts'
 import { Outbox } from './outbox.ts'
 import { Passes } from './passes.ts'
@@ -142,7 +142,7 @@ export class Runtime extends Service implements SourceHost {
       this.executor = new DshExecutor({ context: ctx, get engine() { return runtime.engine }, store, effects, health: board.claim('worker'), machine,
         lifetime: this.lifetime, sessions, closing: () => this.closing(), paused: () => this.paused(), environment, sourceLink: link,
         repliedTo: trigger => repliedTo({ store, sources }, trigger),
-        repository: trigger => workRepository(setup.deployment.repositories, trigger).key,
+        repository: (trigger, named) => workRepository(setup.deployment.repositories, trigger, named).key,
         repositoryOf: key => repositoryOf(setup.deployment.repositories, key),
         severalRepositories: () => setup.deployment.repositories.length > 1 })
       this.assessor = new MasterAssessor({ get engine() { return runtime.engine }, commands, get deployment() { return setup.deployment }, effects,
@@ -179,6 +179,8 @@ export class Runtime extends Service implements SourceHost {
         get slackProblem() { return setup.slackProblem }, receive: trigger => passes.receive(trigger) }
       this.toolHost = { context: ctx, engine, store, prompts, sessions, settings: this.settings, assessor, resources,
         get github() { return runtime.context({ kind: 'github', health: ['github'] }) },
+        repository: name => repositoryMeant(setup.deployment.repositories, name)?.key,
+        checkout: (ticketId, repository) => this.executor.checkout(ticketId, repository),
         requestPass: () => { passes.request() }, sendReplies: () => outbox.sent(),
         quietly: run => { this.quiet++; try { return run() } finally { this.quiet-- } } }
       this.ready = this.initialize()

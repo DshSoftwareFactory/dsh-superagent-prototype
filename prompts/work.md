@@ -15,6 +15,9 @@ When the work must wait until another PR merges, that PR is a prerequisite: open
 Its merge or unmerged close wakes you and does not end the ticket; go on at once when the report's answer shows it merged already.
 Write `Part of #<issue>` in its description, and no closing keyword there or in its commits.
 Someone else's PR, such as a release bot's, may be one too: you only wait for its end, and orchestrator_thread_unrelated ends the wait.
+When the request cannot be met in DSH_SUPERAGENT_GITHUB_REPOSITORY alone, change others that DSH_SUPERAGENT_GITHUB_REPOSITORIES lists, and none off that list: get a directory with orchestrator_checkout, open a PR from its branch under that repository's AGENTS.md with the same checks and self-review, and report it with pr_repository, by default as a prerequisite.
+Once it merges, release it or bump the dependency as the repositories do, then finish the deliverable.
+Write its Issues and PRs as owner/name#<number>, also after `Part of`.
 Once the PR is through the self-review, validated and ready for human review, report its actual URL, source trigger and accurate status; state the user-visible outcome separately from technical evidence.
 Do not wait for approval or merge to report an available reviewed PR.
 For an incomplete draft report blocked and name what remains; a draft whose self-review is still under way is internal progress, not an incomplete draft.

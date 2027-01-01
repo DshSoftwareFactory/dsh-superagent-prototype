@@ -4,12 +4,14 @@ import type { SessionId } from '@deepseek-ai/dsh-session'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { mkdir, rmdir, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
-import { key, latestAssignment, latestReport, liveTicket, readInput, runningAssignment, threadKey, waitsForPerson } from '../core/index.ts'
+import { UserError, key, latestAssignment, latestReport, liveTicket, readInput, runningAssignment, threadKey, waitsForPerson } from '../core/index.ts'
 import type { AssessmentOutcome, Assignment, EngineForExecutor, Execution, Executor, Mandate, PolicyEffect, Ticket, TicketInput, Trigger }
   from '../core/index.ts'
 import type { Machine } from '../deployment.ts'
 import { originRepository, runAsWorker, verifyDirectory } from '../infra/environment.ts'
+import { KV } from '../kv.ts'
 import { sameName } from '../infra/text.ts'
+import { pushable } from '../sources/github-pull.ts'
 import { notListed, writable, type Repository } from '../sources/github-repository.ts'
 import { allowedSender, type Settings } from '../policy.ts'
 import type { Store } from '../app/store.ts'
@@ -64,7 +66,7 @@ export interface ExecutorHost {
   /** Where the Executor reports what happened to Assignments and Inputs. */
   readonly engine: Pick<EngineForExecutor, 'assignmentStarted' | 'inputsDelivered' | 'inputsRead' | 'turnEnded' | 'deliveryFailed' | 'report'
     | 'assignmentInterrupted'>
-  readonly store: Pick<Store, 'tickets' | 'triggers' | 'set' | 'settings' | 'atomic' | 'afterCommit'>
+  readonly store: Pick<Store, 'tickets' | 'triggers' | 'get' | 'set' | 'settings' | 'atomic' | 'afterCommit'>
   /** Durable effect queue through which launches and input deliveries run. */
   readonly effects: Pick<Effects, 'enqueue' | 'handle'>
   /** The `worker` health entry, which reports whether background worker event handling failed. */
@@ -82,10 +84,10 @@ export interface ExecutorHost {
   /** Stored Trigger of the message `trigger` replies to, when it replies to one. */
   repliedTo(trigger: Trigger): Trigger | undefined
   /**
-   * The key of the repository work on `trigger` belongs in.
-   * @throws UserError when it left the GitHub Source's list.
+   * The key of the repository work on `trigger` belongs in, or `named`, the key of the one the main Session chose.
+   * @throws UserError when it left the GitHub Source's list, or the agent cannot push there.
    */
-  repository(trigger?: Trigger): string
+  repository(trigger?: Trigger, named?: string): string
   /** The repository on the GitHub Source's list with this key. */
   repositoryOf(key: string | undefined): Repository | undefined
   /** Whether the GitHub Source's list has more than one repository. */
@@ -102,7 +104,8 @@ export const sourceTrigger = (host: { store: Pick<Store, 'triggers'> }, ticket: 
 export function mandateInstructions(mandate: Pick<Mandate, 'strength'>): string {
   return mandate.strength === 'inferred' ? 'This ticket has limited proactive authorization. Independently verify that it is a small change '
     + 'internal to one module within the accepted rule scope. If it requires public-interface or behavior changes, new interaction, product '
-    + 'decisions or clarification, stop and report dropped; do not expand scope.' : ''
+    + 'decisions or clarification, stop and report dropped; do not expand scope. A prerequisite it needs in another watched repository is '
+    + 'held to the same limits there.' : ''
 }
 /** Builds a newly accepted ticket's Execution metadata: its worktree name, workspace directory, and assignment text. */
 export function ticketExecution(ticket: Ticket, outcome: Extract<AssessmentOutcome, { kind: 'accept' }>, settings: Settings,
@@ -245,6 +248,8 @@ export class DshExecutor implements Executor {
   private readonly personal = new Map<string, string>()
   /** The last prepare command queued for each repository, which the next one for it waits for (see `prepareDirectory`). */
   private readonly prepares = new Map<string, Promise<void>>()
+  /** The checkouts of further repositories being prepared, by directory, which a repeated request waits for. */
+  private readonly checkouts = new Map<string, Promise<void>>()
   /** The timers of workers that go on after a passing failure, which dispose clears. */
   private readonly timers = new Set<ReturnType<typeof setTimeout>>()
   /** Registers the `launch` and `delivery` effect handlers; both are held (concurrency limit 0) while processing is paused. */
@@ -260,7 +265,7 @@ export class DshExecutor implements Executor {
   /** Populates a newly accepted ticket's `execution` attributes (worktree name, workspace directory, and assignment text). */
   prepare(ticket: Ticket, outcome: Extract<AssessmentOutcome, { kind: 'accept' }>): Ticket {
     return { ...ticket, execution: ticketExecution(ticket, outcome, this.host.store.settings(), this.host.machine.stateDir,
-      this.host.repository(sourceTrigger(this.host, ticket))) }
+      this.host.repository(sourceTrigger(this.host, ticket), outcome.repository)) }
   }
   /**
    * Runs the configured `executor.prepare` command for a new ticket workspace in its parent directory with the ticket's
@@ -293,6 +298,41 @@ export class DshExecutor implements Executor {
       })
     await mkdir(directory, { recursive: true })
     await verifyDirectory(directory, this.host.context.subprocess, this.host.lifetime)
+  }
+  /**
+   * Prepares a directory for another repository of an open ticket's work, beside the ticket's own (`<directory>.repos/<owner>/<name>`),
+   * with the same prepare command and checks: its variables name that repository and directory. One prepared before is kept as it is.
+   * @returns the directory, or the ticket's own for its own repository.
+   * @throws UserError when the ticket is unknown or has ended, or the agent cannot push to the repository.
+   * @throws PrepareFailed when the command fails, failed before and left the directory behind, or checks out another repository.
+   */
+  async checkout(ticketId: string, repository: Repository): Promise<string> {
+    const ticket = this.host.store.tickets.get(ticketId)
+    if (!ticket?.execution) throw new UserError('unknownTicket')
+    if (!liveTicket(ticket)) throw new UserError('ticketEnded')
+    const { execution } = ticket
+    if (this.ticketRepository(ticket).key === repository.key) return execution.directory
+    pushable(repository)
+    const directory = join(`${execution.directory}.repos`, ...repository.name.split('/'))
+    let preparing = this.checkouts.get(directory)
+    if (!preparing) {
+      const prepare = async () => {
+        // A prepare command that failed halfway leaves a directory behind, so that it exists does not say that it is ready.
+        const record = KV.executor.checkouts(ticket.id)
+        if (!await stat(directory).then(() => true, () => false)) {
+          await this.prepareDirectory({ ...ticket, execution: { ...execution, directory, repository: repository.key } })
+          this.host.store.set(record, [...new Set([...this.host.store.get(record) ?? [], directory])])
+        } else if (!this.host.store.get(record)?.includes(directory)) {
+          throw new PrepareFailed(`An earlier prepare command failed and left ${directory} unfinished. Finish it yourself as its output says, `
+            + 'or remove it, with its git worktree and branch if it made them, and call this again.')
+        }
+        await this.verifyRepository(directory, repository)
+      }
+      preparing = prepare().finally(() => { this.checkouts.delete(directory) })
+      this.checkouts.set(directory, preparing)
+    }
+    await preparing
+    return directory
   }
   /**
    * The repository a ticket works in, which bounds what its worker may change: a worker neither starts nor gets a message once

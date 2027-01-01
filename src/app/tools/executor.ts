@@ -19,6 +19,8 @@ export interface ExecutorToolsHost {
   /** GitHub Source context whose pull-request rules govern claiming a reported PR. */
   readonly github: SourceContext
   sendReplies(): Promise<void>
+  /** Prepares a directory of the ticket's for another repository on the GitHub Source's list, once; see `DshExecutor.checkout`. */
+  checkout(ticketId: string, repository: Repository): Promise<string>
 }
 
 export function executorTools(host: ExecutorToolsHost, ticket: Ticket): Tool[] {
@@ -85,6 +87,16 @@ export function executorTools(host: ExecutorToolsHost, ticket: Ticket): Tool[] {
         reason: z.string().trim().min(1).max(300).describe('One sentence on what it asks for beyond this ticket.'),
       }).strict(),
       execute: async args => ({ trigger_id: args.trigger_id, queued: host.engine.handback(ticketId, args.trigger_id, args.reason) }),
+    }),
+    tool({
+      name: 'orchestrator_checkout',
+      description: 'Get this ticket\'s directory for another watched repository, prepared like its own, on a branch named after the ticket.',
+      schema: z.object({ repository: z.string().min(1).describe('One of DSH_SUPERAGENT_GITHUB_REPOSITORIES, as owner/name.') }).strict(),
+      execute: async args => {
+        const repository = repositoryMeant(host.github.deployment.repositories, args.repository)
+        if (!repository) throw new Error(`${notListed(args.repository)}, so this ticket cannot change it`)
+        return { repository: repository.name, directory: await host.checkout(ticketId, repository) }
+      },
     }),
     tool({
       name: 'orchestrator_report',

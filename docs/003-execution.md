@@ -52,6 +52,8 @@ Before the first Assignment, if the Ticket directory does not exist, the prepare
 
 Each launch checks that the directory's `origin` is the Ticket's repository, unless that is the default one. A prepare command that uses one fixed clone would otherwise let an Executor push to the wrong repository. Such a Ticket fails and says which repository was checked out.
 
+An Executor whose work needs another repository on the list asks for a directory with `orchestrator_checkout`. The same command runs again with that repository and directory in its variables, and the same checks apply. The directory is `<Ticket directory>.repos/<owner>/<name>`, and a repeated request returns it as it is. If the command fails, the Executor gets its output and the Ticket goes on. What the command left behind is never returned as ready: a repeated request says so until the Executor has removed the directory.
+
 A failed command fails the Ticket and records its output. A retry or a person's message on one of the Ticket's Threads tries preparation again. A typical command uses `git worktree` to create a checkout. A pull request belongs to the Ticket when its branch's last path segment matches the Ticket's short name.
 
 ### Concurrency
@@ -72,7 +74,7 @@ The prepare command and Executor instructions receive the same execution variabl
 | `DSH_SUPERAGENT_SELF_REVIEW_ROUNDS` | Executor | The most self-review rounds per pull request; 0 turns them off |
 | `DSH_SUPERAGENT_SELF_REVIEW_MODE` | Executor | How self-reviews run: `native` or `delegate` |
 | `DSH_SUPERAGENT_BLOCKED_COMMANDS` | Executor | Commands the Executor may not run |
-| `DSH_SUPERAGENT_GITHUB_REPOSITORY` | GitHub | The repository the Ticket works in, `owner/name`: the one it started in, or the default one |
+| `DSH_SUPERAGENT_GITHUB_REPOSITORY` | GitHub | The repository the Ticket works in, `owner/name`: the one the main Session named on accept, else the one it started in, else the default one |
 | `DSH_SUPERAGENT_GITHUB_REPOSITORIES` | GitHub | Every repository on the Source's list, separated by spaces |
 | `DSH_SUPERAGENT_GITHUB_ACCOUNT`, `DSH_SUPERAGENT_GITHUB_COMMIT_EMAIL` | GitHub | The agent account and its commit email |
 | `DSH_SUPERAGENT_GITHUB_NUMBER`, `DSH_SUPERAGENT_GITHUB_PR_HEAD` | GitHub | The Issue or pull request that started the Ticket, and its head ref when it is a pull request; empty when that is in another repository |

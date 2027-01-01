@@ -60,14 +60,19 @@ export function requestRepository(repositories: readonly Repository[], trigger?:
   return repository
 }
 /**
- * The repository work on a Trigger belongs in (see `requestRepository`).
- * @throws UserError also when the agent cannot push there.
+ * The repository, which a ticket is to change.
+ * @throws UserError when the agent cannot push there.
  */
-export function workRepository(repositories: readonly Repository[], trigger?: Pick<Trigger, 'source' | 'meta'>): Repository {
-  const repository = requestRepository(repositories, trigger)
+export function pushable(repository: Repository): Repository {
   if (!writable(repository)) throw new UserError('repositoryNotWritable', { repository: repository.name })
   return repository
 }
+/**
+ * The repository work on a Trigger belongs in: the one the main Session named, by its key, else the request's (see `requestRepository`).
+ * @throws UserError also when the agent cannot push there.
+ */
+export const workRepository = (repositories: readonly Repository[], trigger?: Pick<Trigger, 'source' | 'meta'>, named?: string): Repository =>
+  pushable(repositoryOf(repositories, named) ?? requestRepository(repositories, trigger))
 /**
  * The repository a ticket works in, which its accept recorded; undefined once it left the list, when the ticket may change
  * nothing any more.
