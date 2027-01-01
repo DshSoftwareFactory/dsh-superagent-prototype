@@ -87,11 +87,14 @@ export const EvalConfigSchema = z.object({
 }).strict()
 const CommandNameSchema = z.string().regex(/^[A-Za-z0-9._-]+$/).refine(name => name !== '.' && name !== '..', 'Not a command name')
   .refine(name => !WORKER_COMMANDS.includes(name), `${WORKER_COMMANDS.join(', ')} cannot be blocked`)
-/** Executor settings: worker model, concurrency, self-review rounds per pull request (0 turns the review off), ticket directory root (empty defaults to `<stateDir>/work`), `prepare` command, and blocked commands. */
+/** Who reviews a worker's own change: `ocr review` on the model configured for it, or subagents on the worker's model, with the files and rules `ocr delegate` gives. */
+export const SELF_REVIEW_MODES = ['native', 'delegate'] as const
+/** Executor settings: worker model, concurrency, self-review rounds per pull request (0 turns the review off) and its mode, ticket directory root (empty defaults to `<stateDir>/work`), `prepare` command, and blocked commands. */
 export const ExecutorConfigSchema = z.object({
   model: RoleModelSchema.nullable().default(null),
   maxWorkers: z.number().int().min(LIMITS.maxWorkers.min).max(LIMITS.maxWorkers.max).default(3),
   selfReviewRounds: z.number().int().min(LIMITS.selfReviewRounds.min).max(LIMITS.selfReviewRounds.max).default(3),
+  selfReviewMode: z.enum(SELF_REVIEW_MODES).default('native'),
   directory: z.string().trim().refine(path => path === '' || path.startsWith('/'), 'An absolute path, or empty for <stateDir>/work').default(''),
   prepare: z.string().max(LIMITS.prepareCommand).default(''),
   blockedCommands: z.array(CommandNameSchema).default([]),

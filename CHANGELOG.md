@@ -6,8 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **Self-review by subagents (`selfReviewMode: delegate`):** The Execution setting `selfReviewMode` (**Self-review mode** in the panel, `executor.selfReviewMode` in the seed file) chooses who reviews a worker's own change. With `delegate`, new subagents on the worker's model review all of it; `ocr delegate` only picks the files and review rules, so `ocr` needs no model. On a change that `ocr review` could not finish in 25 minutes, this took 6 to 8. The default stays `native`, which is `ocr review`. Upgrading: nothing to do; an older version refuses to start with this setting in `executor.yaml` ([dsh-software-factory#450](https://github.com/DshSoftwareFactory/dsh-software-factory/issues/450), [#45](https://github.com/DshSoftwareFactory/dsh-superagent-prototype/pull/45), [`b99ea6a`](https://github.com/DshSoftwareFactory/dsh-superagent-prototype/commit/b99ea6a)).
+
 ### Changed
 
+- **Self-reviews with `ocr review` time out less often:** A run now makes one pass instead of up to two (`--effort low`) and has 27 minutes instead of 25. A run that is still cut off is no longer resumed, since `ocr` could then report it as complete without reviewing anything: its findings are kept, and a subagent reviews the files it did not finish. Reviewing subagents in both modes also get the pull request's description, check claims about libraries, go through failure paths, share large changes, and account for every file. Upgrading: an override of `runtime/work` has to take over the new text ([dsh-software-factory#450](https://github.com/DshSoftwareFactory/dsh-software-factory/issues/450), [#45](https://github.com/DshSoftwareFactory/dsh-superagent-prototype/pull/45), [`b99ea6a`](https://github.com/DshSoftwareFactory/dsh-superagent-prototype/commit/b99ea6a), [`11383f9`](https://github.com/DshSoftwareFactory/dsh-superagent-prototype/commit/11383f9), [`8c7effb`](https://github.com/DshSoftwareFactory/dsh-superagent-prototype/commit/8c7effb)).
 - **README says what this fork is:** It now opens with the fork's own status (beta, not affiliated with DeepSeek) and what it adds, starting with the Slack integration. The "research prototype" notice is presented as DeepSeek's, about the original prototype. Upgrading: nothing to do ([#44](https://github.com/DshSoftwareFactory/dsh-superagent-prototype/pull/44), [`69cbd6a`](https://github.com/DshSoftwareFactory/dsh-superagent-prototype/commit/69cbd6a)).
 
 ## [v0.1.0-augmented.9] - 2026-12-29

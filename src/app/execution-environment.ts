@@ -12,6 +12,7 @@ export const EXECUTOR_VARIABLES: readonly (VariableSpec & { ticket?: true })[] =
   { key: 'DSH_SUPERAGENT_NAME', ticket: true, description: { zh: '工单的短名，也是执行目录的名字', en: 'The ticket\'s short name, also its directory\'s name' } },
   { key: 'DSH_SUPERAGENT_TICKET', ticket: true, description: { zh: '工单 id', en: 'The ticket id' } },
   { key: 'DSH_SUPERAGENT_SELF_REVIEW_ROUNDS', ticket: true, description: { zh: '每个 PR 最多几轮自动自审；0 表示关闭', en: 'The most self-review rounds per PR; 0 turns them off' } },
+  { key: 'DSH_SUPERAGENT_SELF_REVIEW_MODE', ticket: true, description: { zh: '自审方式：native 用 ocr review，delegate 用子智能体', en: 'How self-reviews run: native with ocr review, delegate with subagents' } },
   { key: 'DSH_SUPERAGENT_BLOCKED_COMMANDS', description: { zh: '这个执行环境禁止调用的命令，以空格分隔；不要运行它们', en: 'Commands blocked in this execution environment, separated by spaces; never run them' } },
 ]
 export interface Variable { key: string; value: string; description: Localized; owner: string }
@@ -28,7 +29,8 @@ export function declaredVariables(sources: SourceRegistry, settings?: Settings):
 export function environmentOf(input: { deployment: Deployment; sources: SourceRegistry; settings: Settings; ticket?: { id: string; name: string; directory: string }; trigger?: Trigger }): Variable[] {
   const { deployment, sources, settings, ticket, trigger } = input
   const executor: Record<string, string> = { DSH_SUPERAGENT_BLOCKED_COMMANDS: settings.executor.blockedCommands.join(' '), ...ticket ? { DSH_SUPERAGENT_DIR: ticket.directory, DSH_SUPERAGENT_NAME: ticket.name, DSH_SUPERAGENT_TICKET: ticket.id,
-    DSH_SUPERAGENT_SELF_REVIEW_ROUNDS: String(settings.executor.selfReviewRounds) } : {} }
+    DSH_SUPERAGENT_SELF_REVIEW_ROUNDS: String(settings.executor.selfReviewRounds),
+    DSH_SUPERAGENT_SELF_REVIEW_MODE: settings.executor.selfReviewMode } : {} }
   const result: Variable[] = EXECUTOR_VARIABLES.filter(spec => !spec.ticket || ticket).map(spec => ({ key: spec.key, value: executor[spec.key] ?? '', description: spec.description, owner: 'executor' }))
   for (const { kind, environment, config } of sources.environments(settings)) {
     const values = environment.values({ deployment, config, ...trigger ? { trigger } : {} })

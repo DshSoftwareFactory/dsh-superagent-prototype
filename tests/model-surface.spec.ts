@@ -39,7 +39,7 @@ interface Skill { name: string; description: string; content: string }
  * Maximum combined character count of system prompt and tool definitions per role (~5% above baseline).
  * Lower this limit when shrinking model-facing text; raise it only intentionally and explain why in the commit message.
  */
-const BUDGET: Record<Role, number> = { orchestrator: 59_000, worker: 46_000 }
+const BUDGET: Record<Role, number> = { orchestrator: 59_000, worker: 47_000 }
 const PROMPTS = 'prompts/, skills/', TOOLS = 'src/app/tools/', SESSIONS = 'src/app/sessions.ts'
 const NOTICES = 'src/app/notices.ts', LINKS = 'src/app/links.ts', ASSESSMENT = 'src/app/assessment.ts'
 const EXECUTOR = 'src/executor/dsh.ts', ERRORS = 'src/core/errors.ts'
@@ -405,8 +405,14 @@ it('has a worker review its own change in fresh rounds, as many as the settings 
   // Turned off midway, a draft still becomes ready.
   expect(work).toContain('When it is 0, review the change yourself, mark the ticket\'s PR ready for review if it is a draft the agent account opened')
   expect(work).toContain('as a draft')
-  // The run ends before the host's 30-minute limit, whose kill does not wake the worker.
-  expect(work).toContain('`timeout --foreground 25m ocr review --from <base sha> --to <head sha>')
+  // ocr's own limit, which it multiplies by the passes of its effort, then timeout end the run before the host's 30-minute
+  // limit, whose kill does not wake the worker. Asked to stop, ocr still waits for requests that place comments, so it may have to be killed.
+  expect(work).toContain('`timeout --foreground --kill-after=30s 29m ocr review --effort low --timeout 27 --from <base sha> --to <head sha>')
+  // ocr's own limit exits with 1 and may blame the configuration, so the prompt says what a cut-off run looks like.
+  expect(work).toContain('A run was cut off when it exits with 124 or 137 or manifest.coverage.failed has the classification timeout or cancelled')
+  // ocr reports a resumed run as complete without a model call when only its second pass was cut off.
+  expect(work).toContain('never resume or repeat it')
+  expect(work).not.toContain('--resume')
   expect(work).toContain('ocr refuses a request file over 8,000 characters')
   // GitHub refuses a review of a commit it does not have, or with a comment outside the diff.
   expect(work).toContain('Commit everything, push it when there is a PR')
@@ -414,11 +420,17 @@ it('has a worker review its own change in fresh rounds, as many as the settings 
   expect(work).toContain('the base sha is `git merge-base HEAD origin/<base branch>`')
   expect(work).toContain('first handle the threads of earlier rounds that are still unresolved')
   // What ocr leaves out, or everything without a working ocr, is still reviewed in a fresh context, and the review says so.
-  expect(work).toContain('Start a new subagent on its default model, never messaging an earlier one, for what ocr does not review')
-  expect(work).toContain('End the body with what ocr did not review and why')
+  expect(work).toContain('Subagents review what ocr does not: the files with code, tests included, that it leaves out or lists under manifest.coverage.failed')
+  expect(work).toContain('start each subagent new, on its default model, never messaging an earlier one')
+  expect(work).toContain('End the body with who reviewed what, and what nobody reviewed and why')
+  // The other mode, where subagents review everything, is chosen by the setting and needs no model for ocr.
+  expect(work).toContain('DSH_SUPERAGENT_SELF_REVIEW_MODE in the execution environment section says how')
+  expect(work).toContain('delegate: never run `ocr review`; subagents review the whole change')
+  expect(work).toContain('`ocr delegate preview --from <base sha> --to <head sha> --format json`')
   expect(work).toContain('never enable auto-merge while a self-review is under way or due')
   expect(host.sections.get(sessions.workerA)!({})).toContain('- DSH_SUPERAGENT_SELF_REVIEW_ROUNDS = "3"')
   expect(host.sections.get(host.runtime.masterId)!({})).not.toContain('DSH_SUPERAGENT_SELF_REVIEW_ROUNDS')
+  expect(host.sections.get(sessions.workerA)!({})).toContain('- DSH_SUPERAGENT_SELF_REVIEW_MODE = "native"')
 })
 
 it('keeps the routing rules in dispatch, which says the main Session may accept the rest of a stop message as new work', () => {

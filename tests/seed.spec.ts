@@ -112,6 +112,7 @@ describe('resolveSeedPlan', () => {
     expect(plan.settings.executor.model).toEqual({ provider: 'deepseek-official', model: 'deepseek-reasoner', reasoningEffort: 'high' })
     expect(plan.settings.executor.maxWorkers).toBe(2)
     expect(plan.settings.executor.selfReviewRounds).toBe(0)
+    expect(plan.settings.executor.selfReviewMode).toBe('native')
     expect(plan.settings.executor.prepare).toBe(defaultPrepareCommand('/workspace/arkanecloud'))
     expect(plan.settings.sources.github).toMatchObject({
       enabled: true,
@@ -193,7 +194,7 @@ describe('resolveSeedPlan', () => {
             github: { allowed: ['alice', { id: 'bob' }], bots: ['dependabot[bot]'] },
           },
         },
-        executor: { maxWorkers: 4, selfReviewRounds: 1, blockedCommands: ['curl'] },
+        executor: { maxWorkers: 4, selfReviewRounds: 1, selfReviewMode: 'delegate', blockedCommands: ['curl'] },
         prompts: { disclosureLine: false },
       },
       env: {
@@ -215,6 +216,7 @@ describe('resolveSeedPlan', () => {
     })
     expect(plan.settings.executor.maxWorkers).toBe(4)
     expect(plan.settings.executor.selfReviewRounds).toBe(1)
+    expect(plan.settings.executor.selfReviewMode).toBe('delegate')
     expect(plan.settings.executor.blockedCommands).toEqual(['curl'])
     expect(plan.prompts?.communication).not.toContain('This is by an automated agent, not a human.')
   })

@@ -68,6 +68,7 @@ The prepare command and Executor instructions receive the same execution variabl
 | --- | --- | --- |
 | `DSH_SUPERAGENT_DIR`, `DSH_SUPERAGENT_NAME`, `DSH_SUPERAGENT_TICKET` | Executor | The Ticket's directory, short name and id |
 | `DSH_SUPERAGENT_SELF_REVIEW_ROUNDS` | Executor | The most self-review rounds per pull request; 0 turns them off |
+| `DSH_SUPERAGENT_SELF_REVIEW_MODE` | Executor | How self-reviews run: `native` or `delegate` |
 | `DSH_SUPERAGENT_BLOCKED_COMMANDS` | Executor | Commands the Executor may not run |
 | `DSH_SUPERAGENT_GITHUB_REPOSITORY` | GitHub | The repository the Source watches, `owner/name` |
 | `DSH_SUPERAGENT_GITHUB_ACCOUNT`, `DSH_SUPERAGENT_GITHUB_COMMIT_EMAIL` | GitHub | The agent account and its commit email |
@@ -83,18 +84,23 @@ These wrappers and directories establish defaults, not a security boundary. A wo
 
 ## Self-review
 
-Before it reports `ready`, an Executor that changed code has the change reviewed by a reviewer that does not share its context. `selfReviewRounds` in the Execution settings limits the rounds per pull request, from 0 to 5; the default is 3, and 0 turns the review off.
+Before it reports `ready`, an Executor that changed code has the change reviewed by a reviewer that does not share its context. `selfReviewRounds` in the Execution settings limits the rounds per pull request, from 0 to 5; the default is 3, and 0 turns the review off. `selfReviewMode` says who reviews:
+
+- `native`, the default: [OpenCodeReview](https://github.com/alibaba/open-code-review) (`ocr review`), with the model configured for it. New subagents on the Executor's model review what it leaves out or does not finish.
+- `delegate`: new subagents on the Executor's model review everything. `ocr delegate` only lists the files and their review rules, so `ocr` needs no model. This is usually faster on large files, and each step is visible in the subagents' Sessions.
 
 1. The Executor opens its pull request as a draft, or normally where the repository refuses drafts.
-2. Each round is a new run of `ocr review` ([OpenCodeReview](https://github.com/alibaba/open-code-review)) with the model configured for it, given the original request, shortened when it is longer than `ocr` accepts, and the base and head commits.
-3. A new subagent on the Executor's model reviews the code files `ocr` leaves out, such as tests, unsupported types and very large diffs. Where `ocr` is missing, has no model or keeps failing, it reviews the whole change. The posted review ends by saying what `ocr` did not review.
+2. Each round is a new review of the change between the base and head commits. In `native` mode it is a new run of `ocr review`, given the original request, shortened when it is longer than `ocr` accepts. The Executor's subagents review the code files `ocr` leaves out, such as tests, unsupported types and very large diffs, and those a run that was cut off did not finish. Where `ocr` is missing, has no model or keeps failing, they review the whole change, as they always do in `delegate` mode.
+3. Subagents get the original request, the pull request's description as claims to check, the files and their rules, but not the Executor's reasoning. Up to three share a large change, and each accounts for every file it was given. The posted review ends by saying who reviewed what, and what nobody reviewed.
 4. The Executor posts each round as one GitHub review with event `COMMENT`, naming the round and the reviewed commit, with one inline comment per finding. A round without findings is posted too.
 5. It checks each finding, then fixes it and resolves the thread, or declines it with a reason there.
 6. Another round starts only when code changed in response. Then the Executor marks the pull request ready for review, follows CI and reports `ready`.
 
 The posted reviews are the record of the rounds, so a restarted or follow-up Executor continues the count, after handling the threads an earlier round left unresolved. The GitHub Source ignores what the agent account posts, so these reviews start no Ticket and wake no Executor; people's replies in their threads arrive as usual.
 
-`ocr review` runs as a background job. A job killed at the 30-minute limit above does not wake the Executor, so the prompt gives each run 25 minutes: it then ends by itself, which wakes the Executor, and is resumed once. This needs GNU `timeout`; without it, a run has no limit of its own, and one the host kills leaves the Ticket waiting.
+`ocr review` runs as a background job. A job killed at the 30-minute limit above does not wake the Executor, so each run has to end before it. That limit counts from the end of the turn, which comes after the start of the run, so the prompt can come close to it: `ocr` stops each group of files after 27 minutes (`--timeout 27`), and GNU `timeout` ends the run after 29, for one with more groups than it reviews at a time. Asked to stop, `ocr` still waits for model requests that place its comments, which can take minutes, so `timeout` kills it 30 seconds later (`--kill-after=30s`). A killed run writes no result, and subagents review the whole change. Without GNU `timeout`, such a run can still reach the host's limit, and its kill leaves the Ticket waiting.
+
+The run makes one pass (`--effort low`), since each round is a new review anyway. `ocr` multiplies `--timeout` by its number of passes, so the two options go together: one pass without `--timeout` would stop after 15 minutes, and two with 27 would take up to 54. A run that was cut off is not resumed: `ocr` counts a group as done after its first pass, so it can report a resumed run as complete without a single model call.
 
 Turning the review off while a Ticket is under way still lets the Executor mark its draft ready for review.
 
