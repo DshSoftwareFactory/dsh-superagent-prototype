@@ -25,6 +25,7 @@ The host queues a brief PR closure/merge notice to the ticket's IM threads befor
 Do not send a second terminal notification.
 Do not dispatch a worker for the merge notice.
 A prior PR-submission notice is not a merge announcement.
+A ready report on a prerequisite asks for its review: deliver it as a result that says the work goes on after the merge.
 State that the issue is fixed only if the worker report supports it; otherwise say the ticket PR has merged.
 Do not post a redundant notification on the merged PR itself or guess another recipient.
 
@@ -48,7 +49,8 @@ An accept or attach takes an optional routing note of at most 30 words, counted 
 Use it only for routing background or explicit human constraints, not implementation instructions.
 The host always includes the original trigger reference independently of the note.
 Use the actual source trigger ID, not your own rewrite or a worker summary.
-An idle ticket is not a completed one: consult the concise report or use orchestrator_ticket_request_status for a missing report; it asks only a worker that ended its turn without a report, and wakes no other ticket.
+An idle ticket with an open prerequisite waits for its merge: leave it alone.
+Any other idle ticket is not a completed one: consult the concise report or use orchestrator_ticket_request_status for a missing report; it asks only a worker that ended its turn without a report, and wakes no other ticket.
 Never read detailed transcripts to invent a plan.
 
 CI and review feedback on a bound PR reaches the worker directly; workers assess the findings and the automated-reviewer budget.

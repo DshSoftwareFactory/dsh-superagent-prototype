@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { Engine, MemoryRepositories, UserError, followupOwners, key, runningAssignment, ticketOutcome, ticketStage,
+import { Engine, MemoryRepositories, UserError, followupOwners, key, readInput, runningAssignment, ticketOutcome, ticketStage,
   waitsForPerson } from '../src/core/index.ts'
 import type { Assessor, Assignment, Candidate, EngineOptions, Executor, OutboundMessage, Outcome, Policy, Ticket, Trigger } from '../src/core/index.ts'
 
@@ -58,9 +58,9 @@ function harness(policyOverrides: Partial<Policy> = {}, { emit, prepareTicket }:
     }
   }
   const pump = () => { engine.evaluateDue(); settle() }
-  /** Simulate the worker's Session taking the delivered Trigger Inputs it has not yet read into a step. */
+  /** Simulate the worker's Session taking the delivered Inputs it has not yet read into a step. */
   const read = (ticketId: string) => engine.inputsRead(ticketId, repo.tickets.get(ticketId)!.inputs.flatMap(input =>
-    input.kind === 'trigger' && input.readAt === null ? [input.id] : []))
+    readInput(input) && input.readAt === null ? [input.id] : []))
   const decide = (candidate: Candidate, outcome: Outcome) => engine.decide(candidate.triggers[0]!.id, { ...outcome, evalId: candidate.evalId })
   return { repo, engine, outbox, withdrawn, requests, assessor, executor, delivered, settle, pump, read, decide,
     setVersion: (value: string) => { version = value }, setPaused: (value: boolean) => { paused = value }, tick: (seconds: number) => { clock += seconds } }
@@ -1354,6 +1354,114 @@ describe('final review: Threads followed for context', () => {
     h.tick(1); h.engine.receive(trigger('5', { threads: [{ source: 'chat', id: 'side' }], channel: { source: 'chat', thread: 'side', address: { message: '5' } } }))
     expect(() => h.engine.reply({ purpose: 'acknowledgement', ticketId, triggerId: '5', text: 'On it' })).toThrow(new UserError('notReached'))
     expect(() => h.engine.report(ticketId, { state: 'progress', summary: 'A question', question: 'Which page?', askedBy: '5' })).toThrow(new UserError('notAsker'))
+  })
+})
+describe('prerequisites', () => {
+  const deliverable = { source: 'gh', id: 'pr-42' }, prerequisite = { source: 'gh', id: 'dep#15' }
+  const closes = (ticket: Ticket) => ticket.inputs.filter(input => input.kind === 'prerequisite')
+  function waiting() {
+    const h = harness()
+    const ticketId = accepted(h).ticketId!
+    const ticket = () => h.repo.tickets.get(ticketId)!
+    const close = (thread: typeof deliverable, outcome: 'merged' | 'closed' = 'merged') => {
+      h.tick(1); h.engine.threadClosed(thread, outcome, '2026-09-23T00:00:30Z'); h.settle()
+    }
+    const report = (state: 'ready' | 'blocked' | 'progress') => { h.tick(1); return h.engine.report(ticketId, { state, summary: state }) }
+    return { h, ticketId, ticket, close, report }
+  }
+  it('goes on with the work when its own prerequisite merges, and ends with the PR it started from', () => {
+    const { h, ticketId, ticket, close, report } = waiting()
+    h.engine.bindThread(ticketId, deliverable, false)
+    h.engine.bindThread(ticketId, prerequisite, true, true)
+    expect(h.repo.threads.get('gh:dep#15')!.subscriptions).toEqual([ticketId])
+    report('ready')
+    expect(ticket().ended).toBeUndefined()
+    close(prerequisite)
+    expect(ticket().ended).toBeUndefined()
+    expect(closes(ticket())).toEqual([expect.objectContaining({ thread: 'gh:dep#15', outcome: 'merged', readAt: null })])
+    expect(h.delivered).toContainEqual([ticketId, closes(ticket())[0]!.id])
+    // The same close reported again adds nothing.
+    close(prerequisite)
+    expect(closes(ticket())).toHaveLength(1)
+    h.read(ticketId); report('ready')
+    expect(ticket().ended).toBeUndefined()
+    close(deliverable)
+    expect(ticket().ended).toMatchObject({ outcome: 'merged' })
+  })
+  it('does not complete on a ready report while a prerequisite is open or its close is unread, and does afterwards', () => {
+    const { h, ticketId, ticket, close, report } = waiting()
+    h.engine.bindThread(ticketId, prerequisite, true, true)
+    report('ready')
+    expect(ticketStage(ticket())).toEqual({ stage: 'person', action: 'review' })
+    // The merge lands while the worker writes a report about the review.
+    close(prerequisite); report('ready')
+    expect(ticket().ended).toBeUndefined()
+    h.read(ticketId); report('ready')
+    expect(ticket().ended).toMatchObject({ outcome: 'completed' })
+  })
+  it('wakes a worker that reported blocked on the merge, also when the PR closes unmerged', () => {
+    for (const outcome of ['merged', 'closed'] as const) {
+      const { h, ticketId, ticket, close, report } = waiting()
+      h.engine.bindThread(ticketId, prerequisite, true, true)
+      report('blocked')
+      expect(waitsForPerson(ticket())).toBe(true)
+      close(prerequisite, outcome)
+      expect(h.delivered).toContainEqual([ticketId, closes(ticket())[0]!.id])
+      expect(closes(ticket())[0]).toMatchObject({ outcome })
+      expect(waitsForPerson(ticket())).toBe(false)
+      // Blocked again on something else after it read the close: a person is waited for.
+      h.read(ticketId); report('blocked')
+      expect(waitsForPerson(ticket())).toBe(true)
+    }
+  })
+  it('gives a close its worker never read to the next Assignment after a restart', () => {
+    const { h, ticketId, ticket, close, report } = waiting()
+    h.engine.bindThread(ticketId, prerequisite, true, true)
+    report('progress'); close(prerequisite)
+    const [input] = closes(ticket())
+    h.engine.assignmentInterrupted(ticketId, runningAssignment(ticket())!.id)
+    expect(ticket().undelivered).toContain(input!.id)
+    h.settle()
+    expect(h.delivered.filter(([, id]) => id === input!.id)).toHaveLength(2)
+    h.read(ticketId); h.engine.assignmentInterrupted(ticketId, runningAssignment(ticket())!.id)
+    expect(ticket().undelivered).not.toContain(input!.id)
+  })
+  it('only waits for a PR it did not open: several tickets may, its messages reach none, and a worker may stop waiting', () => {
+    const { h, ticketId, ticket, close } = waiting()
+    const other = accepted(h, '3', 't3').ticketId!
+    for (const id of [ticketId, other]) h.engine.bindThread(id, prerequisite, false, true)
+    expect(h.repo.threads.get('gh:dep#15')!.subscriptions).toEqual([])
+    h.engine.receive(trigger('4', { threads: [prerequisite] }))
+    expect(h.repo.triggers.disposition('4')!.fanout).toEqual([])
+    h.engine.markUnrelated(other, 'gh:dep#15', 'Not needed after all')
+    expect(h.repo.tickets.get(other)).not.toHaveProperty('follows')
+    close(prerequisite)
+    expect(closes(ticket())).toHaveLength(1)
+    expect(closes(h.repo.tickets.get(other)!)).toEqual([])
+    // Its own prerequisite stays followed.
+    h.engine.bindThread(ticketId, { source: 'gh', id: 'dep#16' }, true, true)
+    expect(() => h.engine.markUnrelated(ticketId, 'gh:dep#16', 'x')).toThrow(new UserError('followedThread'))
+  })
+  it('takes a role stated later, also once the Thread closed, and keeps it when the Thread is bound again', () => {
+    const { h, ticketId, ticket, close, report } = waiting()
+    h.engine.bindThread(ticketId, prerequisite, true, true)
+    h.engine.bindThread(ticketId, prerequisite, true)
+    expect(ticket().follows).toEqual([{ thread: 'gh:dep#15', own: true, prerequisite: true }])
+    close(prerequisite); h.read(ticketId)
+    h.engine.setPrerequisite(ticketId, prerequisite, false)
+    expect(ticket().ended).toBeUndefined()
+    report('ready')
+    expect(ticket().ended).toMatchObject({ outcome: 'merged' })
+  })
+  it('does not wait forever for a close an earlier end of the ticket dropped', () => {
+    const { h, ticketId, ticket, close, report } = waiting()
+    h.engine.bindThread(ticketId, prerequisite, true, true)
+    close(prerequisite)
+    h.tick(1); h.engine.report(ticketId, { state: 'dropped', summary: 'Nothing to do' })
+    h.tick(1); h.engine.receive(trigger('5')); h.settle(); h.read(ticketId)
+    expect(ticket().ended).toBeUndefined()
+    report('ready')
+    expect(ticket().ended).toMatchObject({ outcome: 'completed' })
   })
 })
 describe('final review: close times', () => {

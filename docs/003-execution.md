@@ -128,6 +128,18 @@ When the Ticket started on an Issue, the GitHub Source appends `Closes #<number>
 
 The Ticket is done when none of the pull requests it opened remain open. If it opened none, all pull requests it follows must be closed. It then ends with the outcome of the last relevant close and keeps its Subscriptions, allowing a later human comment to resume it.
 
+#### Prerequisites
+
+Work sometimes has to wait for another pull request to merge first. The Executor reports that one with `pr_role: prerequisite`; every other followed pull request is a deliverable, and only deliverables decide when the Ticket is done.
+
+When a prerequisite merges, or closes without merging, the Ticket gets an Input and its Executor goes on in the same Session. That Input counts as what the Ticket waited for, so it also reaches an Executor that reported `blocked` or `failed`. A restart or a retry delivers it again if the Executor had not read it.
+
+A `ready` Report on a Ticket that has only prerequisites asks people to review them. It does not end the Ticket while one is open or its close is unread; afterwards it ends the Ticket as completed.
+
+The Ticket's own prerequisites are subscribed to like its other pull requests. Their descriptions never close the Issue the Ticket started on: a `Closes #<number>` line at the end becomes `Part of #<number>`.
+
+A pull request the agent did not open, such as a release bot's, can be a prerequisite of any number of Tickets. They only wait for its end: its comments and CI reach none of them, and its messages grant nothing. `orchestrator_thread_unrelated` ends the wait.
+
 A close does not end the Ticket while resumed, retried or recovered work is unfinished. It also waits if the Executor acknowledged or answered a follow-up it owns but has not since made a non-progress Report or ended a turn after reading that message. A later `ready` Report ends the Ticket once the same pull-request completion rule is satisfied.
 
 Chat Channels receive one final notice about the pull-request outcome. GitHub already displays the outcome on the pull request itself. Removing a Ticket's Subscription to a pull request also stops it following that pull request.

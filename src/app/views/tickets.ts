@@ -1,5 +1,5 @@
 /** Ticket list, ticket detail, mandate basis formatting, and executor load views. */
-import { liveTicket, threadKey, ticketStage, type AcceptMode, type AdmissionCell, type MandateBasis, type Ticket,
+import { liveTicket, threadKey, ticketStage, waitsOnly, type AcceptMode, type AdmissionCell, type MandateBasis, type Ticket,
   type TicketStage } from '../../core/index.ts'
 import { workerSessionId } from '../../executor/dsh.ts'
 import type { Store } from '../store.ts'
@@ -69,6 +69,13 @@ export function ticketDetail(host: ViewHost, id: string) {
     const text = (value.kind === 'text' || value.kind === 'note') && value.text ? { text: markdown(value.text) } : {}
     return { ...value, ...text, delivered: !ticket.undelivered.includes(value.id), ...shown ? { trigger: shown } : {} }
   }
+  // A Thread the ticket only waits for has no Subscription to list it by.
+  const awaited = (ticket.follows ?? []).filter(waitsOnly).flatMap(follow => store.threads.get(follow.thread) ?? [])
+  const threads = view.threadsOf(id)
+  const prerequisite = (key: string) => {
+    const follow = ticket.follows?.find(item => item.thread === key && item.prerequisite)
+    return follow ? { prerequisite: follow.closed?.outcome ?? 'open' as const } : {}
+  }
   // Pass `human = false` for bot-originated mandates so the Source kind still labels the actor as a bot if removed from the policy list.
   const human = ticket.mandate.basis.via !== 'bot'
   return { ...ticketLine(view, ticket), mandate: { ...ticket.mandate, actor: view.actor(ticket.mandate.actor, human) },
@@ -81,7 +88,7 @@ export function ticketDetail(host: ViewHost, id: string) {
         ? { turnEndedAt: assignment.report.at } : {} })),
     inputs: ticket.inputs.slice().reverse().map(input),
     // Threads followed for context only (e.g., related issues) grant no authority and are marked with `context: true`.
-    threads: view.threadsOf(id).map(thread => ({ ...threadSummary(view, thread),
-      ...thread.context?.includes(id) ? { context: true as const } : {} })) }
+    threads: [...threads, ...awaited.filter(thread => !threads.some(item => item.key === thread.key))].map(thread => ({ ...threadSummary(view, thread),
+      ...thread.context?.includes(id) ? { context: true as const } : {}, ...prerequisite(thread.key) })) }
 }
 export type TicketDetailView = NonNullable<ReturnType<typeof ticketDetail>>

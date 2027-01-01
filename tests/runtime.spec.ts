@@ -33,6 +33,7 @@ import { observePull, pullOf } from '../src/sources/github-pull.ts'
 import { credentialHelper, workerGitConfig } from '../src/infra/environment.ts'
 import { SetupError } from '../src/setup.ts'
 import { overview } from '../src/app/views/overview.ts'
+import { ticketCard } from '../src/app/cards.ts'
 import { preview, readable } from '../src/app/views/text.ts'
 import { decisionList, search, threadDetail, threadList } from '../src/app/views/threads.ts'
 import { executorLoad, ticketDetail, ticketList } from '../src/app/views/tickets.ts'
@@ -373,6 +374,40 @@ it('records worker reports, binds the task PR, ends the ticket on ready without 
   expect(agents.get(sessionId)!.cancel).not.toHaveBeenCalled()
   const notice = runtime.store.receipts.waiting().find(item => item.kind === 'notice')
   expect(notice ?? runtime.store.replyStatus(key('pr-terminal', '42', 'feishu', JSON.stringify({ chatId: CHAT, messageId: 'om_1' }), 'merged'))).toBeTruthy()
+})
+
+it('wakes the worker when a prerequisite merges, and ends the ticket with its deliverable', async () => {
+  const { ticket, sessionId } = await acceptedTicket()
+  const pull = (number: number, more: object = {}) => ({ number, state: 'open', html_url: `https://github.com/acme/widgets/pull/${number}`,
+    user: { login: 'agent-bot' }, head: { sha: 'abc', ref: `agent/${ticket.execution!.name}`, repo: { full_name: 'acme/widgets' } }, ...more })
+  const merged = { state: 'closed', merged: true, merged_at: new Date().toISOString() }
+  expect(await runTool(sessionId, 'orchestrator_report', { state: 'progress', summary: 'opened', pr_number: 15, pr_role: 'prerequisite' }))
+    .toMatchObject({ pull_request: { number: 15, role: 'prerequisite', state: 'open' } })
+  await runTool(sessionId, 'orchestrator_report', { state: 'ready', summary: '#15 needs a review; the bump follows' })
+  expect(relays(runtime.masterId).at(-1)).toMatchObject({ kind: 'worker_report', state: 'ready',
+    ticket: { pr_number: 15, pull_requests: [{ number: 15, role: 'prerequisite', state: 'open' }] } })
+  expect(await runTool(runtime.masterId, 'orchestrator_reply', { ticket_id: ticket.id, purpose: 'result', text: '#15 待 review' })).toEqual({ status: 'sent' })
+  deliveries.mockClear()
+  await observePull(runtime.context(githubKind), pull(15, merged))
+  await runtime.idle()
+  expect(runtime.store.tickets.get(ticket.id)!.ended).toBeUndefined()
+  await vi.waitFor(() => expect(relays(sessionId)).toEqual([{ text: expect.stringContaining('The prerequisite github:15 merged.') }]))
+  expect(runtime.store.receipts.waiting().filter(item => item.kind === 'notice')).toEqual([])
+  expect(ticketDetail(viewsOf(runtime), ticket.id)!.threads).toContainEqual(expect.objectContaining({ key: 'github:15', prerequisite: 'merged' }))
+  // The bump's PR, on the same branch name, is the deliverable: its merge ends the ticket.
+  expect(await runTool(sessionId, 'orchestrator_report', { state: 'ready', summary: 'bumped', pr_number: 42 }))
+    .toMatchObject({ pull_request: { number: 42, role: 'deliverable', state: 'open' } })
+  await observePull(runtime.context(githubKind), pull(42, merged))
+  expect(runtime.store.tickets.get(ticket.id)).toMatchObject({ ended: { outcome: 'merged' } })
+  expect(ticketCard(runtime.store.tickets.get(ticket.id)!)).toMatchObject({ pr_number: 42, pull_requests: [{ number: 15 }, { number: 42, role: 'deliverable', state: 'merged' }] })
+})
+it('tells a worker at once that the prerequisite it reports has merged already', async () => {
+  const { ticket, sessionId } = await acceptedTicket()
+  vi.mocked(Commands.prototype.gh).mockImplementation(async () => ({ state: 'closed', merged: true, user: { login: 'release-bot' },
+    html_url: 'https://github.com/acme/widgets/pull/16', head: { ref: 'release', sha: 'abc', repo: { full_name: 'acme/widgets' } } }))
+  expect(await runTool(sessionId, 'orchestrator_report', { state: 'progress', summary: 'waiting for the release', pr_number: 16, pr_role: 'prerequisite' }))
+    .toMatchObject({ pull_request: { number: 16, role: 'prerequisite', state: 'merged' } })
+  expect(runtime.store.tickets.get(ticket.id)).not.toHaveProperty('follows')
 })
 
 it('lists each ticket with the Threads it subscribes to, as their Sources describe them', async () => {

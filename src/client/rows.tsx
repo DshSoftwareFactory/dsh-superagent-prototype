@@ -48,8 +48,13 @@ function ContextTag() {
   const { t } = usePanel()
   return <Tag tone="quiet" title={t('contextOnlyHint')}>{t('contextOnly')}</Tag>
 }
-/** Thread list row; on a Ticket page, `ticketId` omits that Ticket from fanout targets and `context` marks context-only threads. */
-export function ThreadLine({ thread, ticketId, context }: { thread: ThreadRow; ticketId?: string; context?: boolean }) {
+function PrerequisiteTag({ state }: { state: 'open' | 'merged' | 'closed' }) {
+  const { t } = usePanel()
+  return <Tag tone={state === 'closed' ? 'warning' : 'quiet'} title={t('prerequisiteHint')}>{valueLabel(t, 'prerequisite', state)}</Tag>
+}
+/** Thread list row; on a Ticket page, `ticketId` omits that Ticket from fanout targets, `context` marks context-only threads and `prerequisite` those its work waits for. */
+export function ThreadLine({ thread, ticketId, context, prerequisite }: { thread: ThreadRow; ticketId?: string; context?: boolean
+  prerequisite?: 'open' | 'merged' | 'closed' }) {
   const { t, navigate } = usePanel()
   const live = thread.tickets.filter(ticket => ticket.state === 'open' && ticket.id !== ticketId)
   const { dot, icon, label } = threadMark(t, thread)
@@ -68,6 +73,7 @@ export function ThreadLine({ thread, ticketId, context }: { thread: ThreadRow; t
       <div className="dt-row-meta dt-line">
         <ThreadChip thread={thread} />
         {context && <ContextTag />}
+        {prerequisite && <PrerequisiteTag state={prerequisite} />}
         {thread.pollError ? <span className="dt-line-text dt-error-text">{thread.pollError}</span> : reaches && <LabelValue
           label={t('fanoutTo')} value={reaches} />}
         <When at={thread.lastAt} />

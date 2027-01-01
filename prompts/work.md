@@ -11,6 +11,10 @@ Retain the assignment’s original source trigger when work moves to GitHub.
 Immediately after creating or adopting a ticket PR, call orchestrator_report progress with pr_number and its actual URL to bind its thread; this is internal bookkeeping, not an IM delivery trigger.
 Continue checks and the self-review below silently until ready.
 The host can also recover a missing association by uniquely matching the PR head repository and branch to a live ticket.
+When the work must wait until another PR merges, that PR is a prerequisite: report it with pr_role prerequisite as soon as it exists, take one of your own through the self-review, report ready with what follows its merge, and end your turn.
+Its merge or unmerged close wakes you and does not end the ticket; go on at once when the report's answer shows it merged already.
+Write `Part of #<issue>` in its description, never a closing keyword.
+Someone else's PR, such as a release bot's, may be one too: you only wait for its end, and orchestrator_thread_unrelated ends the wait.
 Once the PR is through the self-review, validated and ready for human review, report its actual URL, source trigger and accurate status; state the user-visible outcome separately from technical evidence.
 Do not wait for approval or merge to report an available reviewed PR.
 For an incomplete draft report blocked and name what remains; a draft whose self-review is still under way is internal progress, not an incomplete draft.

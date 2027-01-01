@@ -159,7 +159,7 @@ export function TicketPage({ id }: { id: string }) {
     </Section>}
     {data.threads.length > 0 && <Section title={t('subscribedThreads')} count={data.threads.length}>
       <ul className="dt-list">{data.threads.map(thread => <ThreadLine key={thread.key} thread={thread} ticketId={data.id}
-        context={thread.context} />)}</ul>
+        context={thread.context} prerequisite={thread.prerequisite} />)}</ul>
     </Section>}
     <div className="dt-details">
       {/* A single Assignment adds nothing beyond the status line; list Assignments only once work has been resumed or handed over. */}
