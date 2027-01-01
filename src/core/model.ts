@@ -367,13 +367,14 @@ export const waitsForPrerequisite = (ticket: Ticket): boolean => !!ticket.follow
 /**
  * Whether a ticket waits for a person: its latest Assignment reported blocked or failed, and no person's message reached it
  * since. A later report that is neither, a person's message, or a retry, which starts a new Assignment, lifts it. So does the
- * close of a prerequisite, which may be just what the worker was blocked on; but after a failed launch, whose Assignment is
- * still pending, only one that came since, as nothing else would start the worker that is to read it.
+ * close of a prerequisite, which may be just what the worker was blocked on; after a failed launch or turn, only a close that
+ * arrived or was read since, as a failed step may have dropped one that was already delivered.
  */
 export function waitsForPerson(ticket: Ticket): boolean {
-  const assignment = latestAssignment(ticket), report = assignment?.report
+  const report = latestAssignment(ticket)?.report
   if (report?.state !== 'blocked' && report?.state !== 'failed') return false
-  const unlaunched = assignment?.state === 'pending'
   return !ticket.inputs.some(input => input.kind === 'trigger' ? input.human && !input.context && input.at > report.at
-    : input.kind === 'prerequisite' && (unlaunched ? input.at > report.at : unreadClose(ticket, input) || (input.readAt ?? '') > report.at))
+    : input.kind === 'prerequisite' && (report.state === 'failed'
+      ? input.at > report.at || (input.readAt ?? '') > report.at
+      : unreadClose(ticket, input) || (input.readAt ?? '') > report.at))
 }

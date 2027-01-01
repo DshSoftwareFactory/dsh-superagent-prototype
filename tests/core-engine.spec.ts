@@ -1495,6 +1495,45 @@ describe('prerequisites', () => {
     report('ready')
     expect(ticket().ended).toMatchObject({ outcome: 'completed' })
   })
+  it('leaves a running turn that failed before reading a delivered close to a retry, and lifts once a later close arrives or is read', () => {
+    const { h, ticketId, ticket, close, report } = waiting()
+    h.engine.bindThread(ticketId, prerequisite, true, true)
+    h.engine.bindThread(ticketId, { source: 'gh', id: 'dep#16' }, true, true)
+    report('progress'); close(prerequisite)
+    // The close was delivered (`readAt === null`), then the step that claimed it failed before reading it.
+    h.tick(1); h.engine.report(ticketId, { state: 'failed', summary: 'Model error' })
+    expect(waitsForPerson(ticket())).toBe(true)
+    expect(ticketStage(ticket())).toEqual({ stage: 'person', action: 'failed' })
+    expect(canRetry(ticket())).toBe(true)
+    // Retrying puts the dropped close back and delivers it to the new Assignment.
+    h.engine.retryTicket(ticketId); h.settle()
+    expect(h.delivered.filter(([, id]) => id === closes(ticket())[0]!.id)).toHaveLength(2)
+    // A later close lifts a failed turn on its own.
+    h.tick(1); h.engine.report(ticketId, { state: 'failed', summary: 'Model error' })
+    expect(waitsForPerson(ticket())).toBe(true)
+    h.tick(1); h.engine.threadClosed({ source: 'gh', id: 'dep#16' }, 'merged', '2026-09-23T00:00:40Z')
+    expect(waitsForPerson(ticket())).toBe(false)
+    // Reading an unread close after a failed report also lifts it.
+    h.tick(1); h.engine.report(ticketId, { state: 'failed', summary: 'Model error' })
+    expect(waitsForPerson(ticket())).toBe(true)
+    h.tick(1); h.read(ticketId)
+    expect(waitsForPerson(ticket())).toBe(false)
+  })
+  it('keeps restarted work open on a delayed deliverable close while it waits for a prerequisite', () => {
+    const { h, ticketId, ticket, close, report } = waiting()
+    h.engine.bindThread(ticketId, deliverable, true)
+    h.tick(100)
+    // A new Assignment started after the deliverable closed, opened a prerequisite, and reported ready for its review.
+    h.engine.assignmentInterrupted(ticketId, runningAssignment(ticket())!.id); h.settle()
+    h.engine.bindThread(ticketId, prerequisite, true, true)
+    report('ready')
+    // The earlier deliverable's close arrives later.
+    h.tick(1); h.engine.threadClosed(deliverable, 'merged', '2026-09-23T00:00:30Z'); h.settle()
+    expect(ticket().ended).toBeUndefined()
+    close(prerequisite)
+    h.read(ticketId); report('ready')
+    expect(ticket().ended).toMatchObject({ outcome: 'merged' })
+  })
 })
 describe('final review: close times', () => {
   it('records a Source\'s close time in the canonical form, and keeps the ticket\'s updatedAt moving forward', () => {

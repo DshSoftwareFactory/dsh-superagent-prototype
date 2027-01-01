@@ -303,7 +303,6 @@ const TEXT = {
   'input.resumed': ['恢复：线程上有人发了新消息', 'Resumed by a new message on its thread'],
   'input.text': ['dsh-superagent 说明', 'dsh-superagent note'],
   'input.note': ['主 Session 的备注', 'Orchestrator note'],
-  'input.prerequisite': ['前置 PR 已合并或关闭', 'A prerequisite merged or closed'],
   attentionPrefix: ['待人工决定：', 'Attention: '],
   stopConfirmTitle: ['停止工单', 'Stop Ticket'],
   stopConfirm: ['停止“{title}”？当前派工结束，Session 和执行目录保留；停止收回授权，之后线程里的消息不再恢复它，要继续需要重新接单。', 'Stop "{title}"? Its current Assignment ends; its Session and directory stay. Stopping withdraws its Mandate: later messages on its Threads do not resume it, and continuing needs a new accept.'],
