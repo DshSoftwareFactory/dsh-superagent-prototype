@@ -87,6 +87,8 @@ The main Session routes explicit candidates with `orchestrator_route`. One call 
 
 An inferred candidate normally needs a full assessment. There is one shortcut: if its card clearly touches no enabled rule, such as plain chat or unrelated discussion, the main Session may ignore it directly. The Decision records `ignoredFromCard` to distinguish this from a rule assessment. The main Session reads the enabled rules in its Policy prompt section.
 
+The lists, the admission table and the rules of the GitHub Source apply to every repository on its list alike. An accepted Ticket, explicit or inferred, may open pull requests in any of them, so the list bounds what a request or a rule match can change. A repository that leaves the list is no longer listened to, and its Tickets do not resume. No Executor starts or gets a message in it, also when a Ticket there is resumed from a chat; the Ticket shows why. A request from it that still waits is refused, never carried out in another repository.
+
 Accepting an inferred candidate always requires an assessment. Direct accept refuses a Trigger that the gate did not admit as explicit.
 
 ## Accept mode and rules

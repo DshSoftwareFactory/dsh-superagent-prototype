@@ -2,7 +2,8 @@
 import { setTimeout as delay } from 'node:timers/promises'
 import type { Context } from '@deepseek-ai/cordis'
 import { UserError } from '../core/index.ts'
-import { SETUP_FIELDS, resolveDeployment, resolveFeishuBot, resolveSlackBot, workerProbe, type Deployment, type KnownSlackBot, type Machine } from '../deployment.ts'
+import { SETUP_FIELDS, resolveDeployment, resolveFeishuBot, resolveSlackBot, workerProbe, type Deployment, type KnownSlackBot, type Machine,
+  type RepositoryRecords } from '../deployment.ts'
 import { agentVariables, applyEnvironment, verifyEnvironment, withoutDirectory, workerBin, writeEnvironment } from '../infra/environment.ts'
 import type { Settings, SettingsBlock } from '../policy.ts'
 import { SetupError, type SetupProblem } from '../setup.ts'
@@ -18,10 +19,14 @@ export interface SetupHost {
   slackEnabled(): boolean
   /** The Slack bot found by an earlier start, for one while Slack cannot be reached. */
   readonly knownSlack: { get(): KnownSlackBot | undefined; set(bot: KnownSlackBot): void }
+  /** The repositories resolved by earlier starts, which keep their keys. */
+  readonly knownRepositories: Pick<RepositoryRecords, 'get' | 'set'>
 }
 
+/** An empty list counts as a field the file leaves out. */
+const setupField = (value: unknown): unknown => Array.isArray(value) && !value.length ? '' : value ?? ''
 const setupFields = (settings: Settings) =>
-  JSON.stringify(Object.entries(SETUP_FIELDS).map(([id, keys]) => keys.map(key => settings.sources[id]?.config[key] ?? '')))
+  JSON.stringify(Object.entries(SETUP_FIELDS).map(([id, keys]) => keys.map(key => setupField(settings.sources[id]?.config[key]))))
 export const setupChanged = (before: Settings, after: Settings): boolean => setupFields(before) !== setupFields(after)
 
 /**
@@ -58,9 +63,10 @@ export class Setup {
       return false
     }
   }
-  /** Trigger a restart to re-run setup, refusing if setup, Feishu and Slack are already healthy so running assignments are not interrupted. */
+  /** Trigger a restart to re-run setup, refusing if setup, Feishu, Slack and every repository are already healthy so running assignments are not interrupted. */
   check(): void {
-    if (this.configured() && !this.feishuProblem && !this.slackProblem) throw new UserError('setupComplete')
+    const repositories = this.resolved?.repositories.some(item => item.problem)
+    if (this.configured() && !this.feishuProblem && !this.slackProblem && !repositories) throw new UserError('setupComplete')
     this.restart()
   }
   /** Defer the restart to the next macrotask so the current HTTP or tool caller receives its response first. */
@@ -111,7 +117,8 @@ export class Setup {
   private async resolve(settings: Settings): Promise<Deployment> {
     const { context, machine, lifetime } = this.host
     const probe = this.probe()
-    const deployment = await resolveDeployment(machine, settings.sources.github?.config, probe)
+    const failed = (name: string, error: SetupError) => { context.logger.warn('dsh-superagent cannot use the repository %s yet: %s', name, error.message) }
+    const deployment = await resolveDeployment(machine, settings.sources.github?.config, probe, undefined, { ...this.host.knownRepositories, failed })
     const without = (name: string, record: (problem: SetupProblem) => void) => (error: unknown): undefined => {
       if (!(error instanceof SetupError)) throw error
       record(error.problem)

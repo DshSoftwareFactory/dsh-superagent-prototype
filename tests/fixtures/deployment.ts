@@ -1,6 +1,7 @@
 /** Default deployment and machine fixtures for tests. */
 import type { Volatile } from '@deepseek-ai/cordis'
 import type { Deployment, Machine } from '../../src/deployment.ts'
+import type { Repository } from '../../src/sources/github-repository.ts'
 
 /** Mutable Volatile reference for simulating live configuration updates. */
 export const reference = <T>(value: T): Volatile<T> & { set(next: T): void } => {
@@ -14,8 +15,10 @@ export const testMachine = (overrides: Partial<Machine> = {}): Machine => {
     admissionContextMaxPages: reference(10), admissionContextTimeoutMs: reference(15000), ...overrides,
   }
 }
+/** The default repository of `testDeployment`. */
+export const WIDGETS: Repository = { name: 'acme/widgets', key: 'acme/widgets' }
 export const testDeployment = (overrides: Partial<Deployment> = {}): Deployment => ({
-  ...testMachine(), repository: 'acme/widgets',
+  ...testMachine(), repository: 'acme/widgets', repositories: [WIDGETS],
   github: { cli: '/bin/false', login: 'agent-bot', noreply: '7+agent-bot@users.noreply.github.com' },
   feishu: { cli: '/bin/false', botId: 'ou_bot', appId: 'cli_bot', brand: 'feishu', name: 'Widgets Bot' },
   ...overrides,

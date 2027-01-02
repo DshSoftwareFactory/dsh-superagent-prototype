@@ -22,7 +22,7 @@ Worker sessions run with `danger-full-access` as the operator's OS user and read
 
 - Node.js 22.19+ or 24+, pnpm, git 2.32+, Python 3.8+ and tmux
 - GitHub CLI (`gh`) 2.48 or later. Source CLI fields must point to `gh` or `lark-cli` wrappers; the host relies on their subcommands and output formats.
-- A repository on github.com; GitHub Enterprise Server is not supported. To create a checkout per Ticket, keep a local clone from which the prepare command can add worktrees. Install `git-lfs` if that repository uses Git LFS.
+- One or more repositories on github.com; GitHub Enterprise Server is not supported. To create a checkout per Ticket, keep a local clone of each from which the prepare command can add worktrees. Install `git-lfs` if a repository uses Git LFS.
 - A model provider configured for DeepSeek Harness. dsh-superagent uses the profile's default model unless the Eval or Execution settings name another.
 - For Feishu: `lark-cli` (tested with 1.0.90) and a Feishu or Lark app with a bot
 - For Slack: permission to install an app in the workspace. No CLI and no public address are needed.
@@ -31,7 +31,7 @@ Worker sessions run with `danger-full-access` as the operator's OS user and read
 
 ### Agent GitHub account
 
-1. Create a GitHub user account for the agent and give it write access to the repository. A GitHub App cannot be the agent, because dsh-superagent reads the account's notifications.
+1. Create a GitHub user account for the agent and give it write access to every repository it works on. A GitHub App cannot be the agent, because dsh-superagent reads the account's notifications.
 2. Give it a GitHub CLI that uses only its own credentials:
 
    ```sh
@@ -215,6 +215,19 @@ Setup must succeed before polling or work starts. Overview lists missing require
    git -C /home/me/src/widgets worktree add -b "superagent/$DSH_SUPERAGENT_NAME" "$DSH_SUPERAGENT_DIR" "refs/dsh-superagent/$DSH_SUPERAGENT_TICKET"
    ```
 
+   With several repositories, use this command, which clones each one the first time a Ticket needs it. Change only the first line:
+
+   ```sh
+   root=/home/me/src/superagent
+   url="https://github.com/$DSH_SUPERAGENT_GITHUB_REPOSITORY.git"
+   repo="$root/$DSH_SUPERAGENT_GITHUB_REPOSITORY"
+   { [ -e "$repo/.git" ] || git clone -q --no-checkout "$url" "$repo"; } &&
+   git -C "$repo" fetch --no-tags "$url" "${DSH_SUPERAGENT_GITHUB_PR_HEAD:-HEAD}:refs/dsh-superagent/$DSH_SUPERAGENT_TICKET" &&
+   git -C "$repo" worktree add -b "superagent/$DSH_SUPERAGENT_NAME" "$DSH_SUPERAGENT_DIR" "refs/dsh-superagent/$DSH_SUPERAGENT_TICKET"
+   ```
+
+   With several repositories, prepare commands for the same repository run one after another, so two Tickets never clone it at once. Clone a very large repository yourself beforehand, since the command has ten minutes.
+
    List personal CLIs, such as one signed in to your own account, as blocked commands.
 
    Executors have their own changes reviewed before reporting `ready`, for at most **Self-review rounds per pull request** (`selfReviewRounds`, or `DSH_SUPERAGENT_MAX_SELF_REVIEW_ROUNDS` when seeding); 0 turns this off ([003 Execution](003-execution.md#self-review)). With **Self-review mode** (`selfReviewMode`, in the seed file under `executor`) set to `delegate`, subagents on the Executor's model do it, and `ocr` needs no model. For the default, `native`, install [OpenCodeReview](https://github.com/alibaba/open-code-review) and configure its model, then check it with `ocr llm test` as the user and in the environment Executors run in. GNU `timeout` (coreutils) must be there too, which macOS and Alpine do not include: without it, a review of many files that runs past 30 minutes leaves its Ticket waiting. DeepSeek Harness removes variables that look like credentials from their shell, so the key must come from a file. The changed code and the text of the request go to that model's provider. A subagent on the Executor's model reviews the code files `ocr` leaves out, such as tests, and the whole change without a working `ocr`. An override of `runtime/work` replaces these instructions: take them over from the new default to get the review.
@@ -269,7 +282,7 @@ A refusal has a status and `error`, its English text:
 
 The blocks:
 
-- `source:github`, `source:feishu`, `source:slack`: `{"enabled": true, "config": {…}}`. GitHub's config has `repository` and `cli`, and the switches `observeIssues`, `observePulls`, `observeComments` and `observeCi`, off by default, which receive every new Issue, new pull request and comment in the repository and the default branch's CI; Feishu's has `cli`, `chats` as `[{"chatId": "oc_…", "name": "…", "listen": "mentions"}]` (or `"all"`), `directMessages`, and `otherChats` as `"none"` or `"mentions"`; Slack's has `botTokenFile` and `appTokenFile`, both absolute paths, `channels` as `[{"channelId": "C…", "name": "…", "listen": "mentions"}]` (or `"all"`), `directMessages`, `otherChannels` as `"none"` or `"mentions"`, and `readPageSize`. Seeding the fork's `pr-review` rule also turns `observePulls` on, because a newly opened pull request reaches the Source only through that switch. A declarative seed keeps an explicit `observePulls` from the seed file or environment, and a seed file that supplies its own `policy.rules` replaces the fork rules.
+- `source:github`, `source:feishu`, `source:slack`: `{"enabled": true, "config": {…}}`. GitHub's config has `repository`, the default one, `repositories`, the others as `[{"id": "owner/name"}]`, and `cli`, and the switches `observeIssues`, `observePulls`, `observeComments` and `observeCi`, off by default, which receive every new Issue, new pull request and comment in the repository and the default branch's CI; Feishu's has `cli`, `chats` as `[{"chatId": "oc_…", "name": "…", "listen": "mentions"}]` (or `"all"`), `directMessages`, and `otherChats` as `"none"` or `"mentions"`; Slack's has `botTokenFile` and `appTokenFile`, both absolute paths, `channels` as `[{"channelId": "C…", "name": "…", "listen": "mentions"}]` (or `"all"`), `directMessages`, `otherChannels` as `"none"` or `"mentions"`, and `readPageSize`. Seeding the fork's `pr-review` rule also turns `observePulls` on, because a newly opened pull request reaches the Source only through that switch. A declarative seed keeps an explicit `observePulls` from the seed file or environment, and a seed file that supplies its own `policy.rules` replaces the fork rules.
 - `policy`: `{"rules": […], "sources": {"github": {"allowed": [{"id": "<login>"}], "bots": [{"id": "dependabot[bot]"}]}, "feishu": {"allowed": [{"id": "ou_…", "name": "…"}], "syncChat": "oc_…", "admission": {"oc_…": {"unlistedAddressed": "explicit"}}}}}`. Slack's part has `allowed` with member ids (`U…`), `syncChannel`, `bots` and `admission`. A GitHub `id` is a login, or `login:id` (for example `alice:123456`, the numeric account id from `gh api users/alice --jq .id`) to pin the account: a renamed or re-registered login then no longer matches, and an entry whose login and id do not both match fails closed. Request records stored before ids were recorded do not match a pinned entry. `bots` lists the bots whose messages may become inferred candidates. An `admission` row is keyed by chat or channel id, `other` or `direct` for Feishu and Slack, and by `issues`, `pulls`, `comments` or `ci` for GitHub; an unset cell takes its default (see [002 Authorization](002-authorization.md)).
 - `eval`: `mode`, `timeoutSeconds` and `model`.
 - `executor`: `model`, `maxWorkers`, `selfReviewRounds` (0 to 5, default 3; 0 turns the self-review off), `selfReviewMode` (`native`, the default, or `delegate`), `directory`, `prepare` and `blockedCommands`. The processing pause is a setting of its own, `paused`, which `POST executor/pause` sets.
@@ -287,7 +300,7 @@ curl -s -X PUT -H 'x-orchestrator-request: 1' -H 'content-type: application/json
 
 Setup uses the DeepSeek Harness subprocess service, as worker shells do. It removes environment variables whose names contain KEY, PASSWORD, SECRET or TOKEN.
 
-Setup verifies the GitHub repository and the agent's push access, writes the worker environment, and checks that git uses only the agent credentials for github.com. A Feishu or Slack setup failure disables only that Source. While Slack cannot be reached, setup goes on with the bot it found before by the same token, and the Source connects once Slack answers.
+Setup verifies the GitHub repositories and the agent's push access, writes the worker environment, and checks that git uses only the agent credentials for github.com. The default repository must work. A save refuses any other that cannot be read or pushed to, or is archived; at a start, such a one is logged and shown, and its polls go on once it works again. A Feishu or Slack setup failure disables only that Source. While Slack cannot be reached, setup goes on with the bot it found before by the same token, and the Source connects once Slack answers.
 
 The process environment that setup writes:
 
@@ -323,7 +336,7 @@ An update replaces the program and its built-in texts. It never writes to the co
 
 | What | On the first start of the new version |
 | --- | --- |
-| Tickets, Threads, Decisions, the pause | Kept in `orchestrator.sqlite`. A new database schema is migrated once, at start |
+| Tickets, Threads, Decisions, the pause | Kept in `orchestrator.sqlite`. A new database schema is migrated once, at start. A database from before the GitHub Source had several repositories is refused: with dsh-superagent stopped, move `orchestrator.sqlite` and its `-wal` and `-shm` files away, and it starts a new one |
 | Running Assignments | Ended by the stop, and replaced with new ones that carry a recovery note |
 | A built-in prompt part or Source skill without an override | The new text |
 | A built-in part the team overrides | The team's text. The panel marks the part **Default updated** when its default changed |
@@ -388,7 +401,8 @@ Setup problems appear on the overview with a link to the fix, in the panel's lan
 | `The agent GitHub CLI was not found.` | Set the wrapper's absolute path, or a command name on `PATH` |
 | `The agent GitHub CLI cannot read its account` | Sign the wrapper in with `auth login` |
 | `@… cannot read …` or `@… cannot push to …` | Give the agent account write access to the repository |
-| `The GitHub Source names no repository.` | Set the repository, `owner/name`, on the GitHub card |
+| `The GitHub Source names no repository.` | Set the default repository, `owner/name`, on the GitHub card |
+| `The prepare command checked out … where … belongs.` | The command uses one fixed clone. Use the command for several repositories in [Settings](#settings), remove the named directory, then retry the Ticket |
 | A Ticket fails with `The prepare command failed: …` | The output names the cause, such as a wrong clone path; fix the command, then retry the Ticket |
 | `git does not read the github.com credential configuration dsh-superagent writes` | Install git 2.32 or later |
 | A Ticket fails with `The git configuration of the repository in … sets …` | Remove the named credential or `http.*.extraheader` settings from the clone's `.git/config` |

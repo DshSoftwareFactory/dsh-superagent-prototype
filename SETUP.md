@@ -35,7 +35,7 @@ Ask in this order, one per message, following the flow of work in [docs/001-doma
 **Sources: where requests come from.**
 
 1. **Sources.** Should the agent take requests from GitHub only, or also from Feishu chats or Slack channels? [GitHub only, unless the team works in one of them.]
-2. **Repository.** Which github.com repository should the agent work on, as `owner/name`?
+2. **Repositories.** Which github.com repositories should the agent work on, as `owner/name`, and which one is the default, where requests from a chat are worked on? [One repository.] A request in any of them may lead to pull requests in the others.
 3. **Agent account.** Which GitHub user account will the agent act as? [A dedicated account, never the operator's own: everything the agent writes appears under this name.] It may not exist yet; creating it is an operator step.
 4. With Feishu or Slack: **which chats or channels,** by name? The agent looks up their ids after the bot is configured.
 
@@ -46,7 +46,7 @@ Ask in this order, one per message, following the flow of work in [docs/001-doma
 
 **Execution: what the agent does with a Ticket.**
 
-7. **Checkout.** Which local clone of the repository should each Ticket check out from? [A new clone under `~/src/<name>`.]
+7. **Checkout.** Which local clone of the repository should each Ticket check out from? [A new clone under `~/src/<name>`. With several repositories, clones under one directory, as the prepare command for several repositories in `docs/006-deployment.md` makes them.]
 8. **Commit identity.** Who should the agent's commits name as author? [The agent account, so its work is visibly its own.] Another identity, such as the operator's, goes into the Delivery requirements prompt section.
 9. **Auto-merge.** Should the agent enable auto-merge on its own pull requests once they are ready and approved? [No: people merge until the agent's pull requests have been right for a while.] The agent never enables it as the agent account, so with yes it needs the GitHub CLI of another account that may merge: ask the operator to sign one in among the operator steps, and name it in Delivery requirements. With no, remove the auto-merge paragraph from Delivery requirements.
 

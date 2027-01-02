@@ -5,7 +5,9 @@ import type {} from '@deepseek-ai/dsh-session-persistence'
 import { UserError, key, latestReport, reached, runningAssignment, threadKey, type Ticket, type Trigger } from '../core/index.ts'
 import { allowedSender } from '../policy.ts'
 import { batchOf, inputMessage, triggerMessage, workerSessionId } from '../executor/dsh.ts'
+import { ticketRepository } from '../sources/github-pull.ts'
 import { readGithub } from '../sources/github-read.ts'
+import { notListed, type Repository } from '../sources/github-repository.ts'
 import { feishuReferences, feishuRead } from '../sources/feishu-read.ts'
 import { feishuRef } from '../sources/feishu.ts'
 import { feishuParent } from '../sources/feishu-trigger.ts'
@@ -104,6 +106,14 @@ const trigger = (host: ResourceHost, id: string, ticketId?: string): Trigger => 
   const ticket = ticketId ? host.store.tickets.get(ticketId) : undefined
   if (ticketId && (!ticket || !readable(host, ticket, found))) throw new UserError('notReached')
   return found
+}
+/** The repository a worker's ticket works in, which decides what a GitHub resource without a repository may mean. */
+function workerRepository(host: ResourceHost, ticketId?: string): Repository | undefined {
+  const ticket = ticketId ? host.store.tickets.get(ticketId) : undefined
+  if (!ticket) return undefined
+  const repository = ticketRepository({ deployment: host.commands.deployment }, ticket)
+  if (!repository) throw new Error(notListed('This ticket\'s repository'))
+  return repository
 }
 /** Fetch and cache a source resource on offset 0, serving subsequent offsets from the session cache. */
 async function sourcePage(read: Read, source: 'Feishu' | 'Slack' | 'GitHub', fetch: () => Promise<unknown>) {
@@ -230,7 +240,7 @@ const ROUTES: readonly Route[] = [
     const commands = read.host.commands.withSignal(read.signal)
     return sourcePage(read, 'Slack', () => slackRead(commands, ref, read.resource, read.host.slackPageSize()))
   }],
-  ['github/', read => sourcePage(read, 'GitHub', () => readGithub(read.host.commands.withSignal(read.signal), read.resource))],
+  ['github/', read => sourcePage(read, 'GitHub', () => readGithub(read.host.commands.withSignal(read.signal), read.resource, workerRepository(read.host, read.ticketId)))],
   ['trigger/', async read => {
     const { host, rest, ticketId, offset, signal } = read
     if (!rest || rest.includes('/')) throw new Error('Unknown context resource')

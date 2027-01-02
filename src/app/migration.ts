@@ -32,6 +32,19 @@ const text = (value: unknown): string | undefined => typeof value === 'string' &
 function step<T>(record: string, work: () => T): T {
   try { return work() } catch (error) { throw new Error(`${record}: ${error instanceof Error ? error.message : String(error)}`, { cause: error }) }
 }
+/**
+ * Refuses a database whose GitHub records do not name their repository, as versions before several repositories wrote them:
+ * nothing could tell which repository their numbers belong to, and their open tickets would wait for ever.
+ * @throws when it holds such a Thread, or a ticket without the repository it works in.
+ */
+export function refuseBareNumbers(store: Store, path: string): void {
+  const found = store.db.prepare(`SELECT 1 FROM thread WHERE key GLOB 'github:*' AND instr(key, '#') = 0 AND key NOT GLOB 'github:ci:*:*'
+    UNION ALL SELECT 1 FROM ticket WHERE value ->> '$.execution.repository' IS NULL LIMIT 1`).get()
+  if (found) {
+    throw new Error(`${path} is from a version that recorded GitHub Issues, pull requests and tickets without their repository, which this version cannot use. `
+      + 'Stop dsh-superagent, move orchestrator.sqlite and its -wal and -shm files away, and start it again. The config folder keeps the settings and prompts; the Ticket history starts afresh')
+  }
+}
 /** Rewrite all schema 10 records into their schema 11 shapes in place. */
 export function migrateTo11(store: Store): void {
   step('the settings', () => { migrateSettingsRecords(store) })
@@ -612,7 +625,7 @@ function issueSourceRecords(store: Store): void {
 function githubCursors(store: Store): void {
   for (const name of [...store.keys('github-thread:'), ...store.keys('thread-since:github:')]) {
     const at = store.get<string>(name as Key<string>)
-    const cursor = KV.github.cursor(Number(name.slice(name.lastIndexOf(':') + 1)))
+    const cursor = KV.github.cursor(name.slice(name.lastIndexOf(':') + 1))
     const current = store.get(cursor)
     if (at && !(current && current >= at)) store.set(cursor, at)
     store.delete(name)

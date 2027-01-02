@@ -26,10 +26,12 @@ function cardState(ticket: Ticket): TicketCardState {
 export function ticketCard(ticket: Ticket) {
   const ended = ticket.ended && { at: ticket.ended.at, by: ticket.ended.by, reason: ticket.ended.reason ?? ticket.ended.outcome }
   const { attention } = ticket
-  const pulls = pullRequests(ticket)
+  const pulls = pullRequests(ticket), repository = ticket.execution?.repository
   return { ticket_id: ticket.id, title: ticket.title, state: cardState(ticket), strength: ticket.mandate.strength,
-    // The one PR most tickets have needs no role or state beside its number.
-    ...(pullOf(ticket) ? { pr_number: pullOf(ticket) } : {}), ...(pulls.length > 1 || pulls[0]?.role === 'prerequisite' ? { pull_requests: pulls } : {}),
+    ...(repository ? { repository } : {}),
+    // The one PR most tickets have, in their own repository, needs no role or state beside its number.
+    ...(pullOf(ticket) ? { pr_number: pullOf(ticket) } : {}),
+    ...(pulls.length > 1 || pulls.some(pull => pull.role === 'prerequisite' || pull.repository !== repository) ? { pull_requests: pulls } : {}),
     ...(ended ? { ended } : {}),
     ...(attention ? { attention: { question: attention.question, ...attention.triggerId ? { trigger_id: attention.triggerId } : {} } } : {}),
     preview: preview(latestReport(ticket)?.summary ?? ''), read: `ticket/${ticket.id}` }

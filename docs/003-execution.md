@@ -50,6 +50,8 @@ Worker subagents, including nested ones, use DeepSeek Harness's `standard` prese
 
 Before the first Assignment, if the Ticket directory does not exist, the prepare command runs once with `sh` in the execution root. It has ten minutes to finish. Without a prepare command, the worker starts in an empty directory.
 
+Each launch checks that the directory's `origin` is the Ticket's repository, unless that is the default one. A prepare command that uses one fixed clone would otherwise let an Executor push to the wrong repository. Such a Ticket fails and says which repository was checked out.
+
 A failed command fails the Ticket and records its output. A retry or a person's message on one of the Ticket's Threads tries preparation again. A typical command uses `git worktree` to create a checkout. A pull request belongs to the Ticket when its branch's last path segment matches the Ticket's short name.
 
 ### Concurrency
@@ -58,7 +60,7 @@ A Ticket holds a worker slot from the start of a launch, including preparation, 
 
 The configured concurrency limit applies to these slots, with one extra slot for a person's message or a status request. Such a wake can use the extra slot when normal slots are full, and takes the next free slot before a new launch. New work therefore cannot prevent a person from continuing an existing Ticket.
 
-Other Inputs, such as CI results, wait for a normal slot. A launch waits in `working / queued` until a slot is free. Launches run concurrently, so a slow prepare command delays only its own Ticket.
+Other Inputs, such as CI results, wait for a normal slot. A launch waits in `working / queued` until a slot is free. Launches run concurrently, so a slow prepare command delays only its own Ticket, or, with several repositories, also others waiting to prepare the same repository.
 
 ### Execution variables
 
@@ -70,9 +72,10 @@ The prepare command and Executor instructions receive the same execution variabl
 | `DSH_SUPERAGENT_SELF_REVIEW_ROUNDS` | Executor | The most self-review rounds per pull request; 0 turns them off |
 | `DSH_SUPERAGENT_SELF_REVIEW_MODE` | Executor | How self-reviews run: `native` or `delegate` |
 | `DSH_SUPERAGENT_BLOCKED_COMMANDS` | Executor | Commands the Executor may not run |
-| `DSH_SUPERAGENT_GITHUB_REPOSITORY` | GitHub | The repository the Source watches, `owner/name` |
+| `DSH_SUPERAGENT_GITHUB_REPOSITORY` | GitHub | The repository the Ticket works in, `owner/name`: the one it started in, or the default one |
+| `DSH_SUPERAGENT_GITHUB_REPOSITORIES` | GitHub | Every repository on the Source's list, separated by spaces |
 | `DSH_SUPERAGENT_GITHUB_ACCOUNT`, `DSH_SUPERAGENT_GITHUB_COMMIT_EMAIL` | GitHub | The agent account and its commit email |
-| `DSH_SUPERAGENT_GITHUB_NUMBER`, `DSH_SUPERAGENT_GITHUB_PR_HEAD` | GitHub | The Issue or pull request that started the Ticket, and its head ref when it is a pull request |
+| `DSH_SUPERAGENT_GITHUB_NUMBER`, `DSH_SUPERAGENT_GITHUB_PR_HEAD` | GitHub | The Issue or pull request that started the Ticket, and its head ref when it is a pull request; empty when that is in another repository |
 | `DSH_SUPERAGENT_FEISHU_BOT`, `DSH_SUPERAGENT_FEISHU_CHAT` | Feishu | The bot, and the chat that started the Ticket |
 | `DSH_SUPERAGENT_SLACK_BOT`, `DSH_SUPERAGENT_SLACK_CHANNEL` | Slack | The bot, and the channel that started the Ticket |
 
@@ -127,6 +130,16 @@ A Ticket follows the pull request it started from once its Executor reports it. 
 When the Ticket started on an Issue, the GitHub Source appends `Closes #<number>` to the description of each open pull request the Ticket opened, so merging it into the default branch closes the Issue. It leaves the description alone when it already names the Issue with a closing keyword, or with `Refs #<number>` or `Part of #<number>` because the pull request resolves the Issue only in part.
 
 The Ticket is done when none of the pull requests it opened remain open. If it opened none, all pull requests it follows must be closed. It then ends with the outcome of the last relevant close and keeps its Subscriptions, allowing a later human comment to resume it.
+
+#### Several repositories
+
+A Thread, a resource and a reference name their repository: `github:owner/name#12`, `github/owner/name/pulls/12` and `owner/name#12`. Records keep the first name a repository had here, also after GitHub renames it. An Executor may leave the repository out, as in `github:12` or `github/pulls/12`, and then means the one its Ticket works in. The main Session may do so only while one repository is listed.
+
+No work starts in a repository the agent account cannot push to, or that is archived, as the last start found it, and a Ticket already there waits. The Deployment page names such a repository; **Check again** there looks once more.
+
+A pull request in the Ticket's own repository is a deliverable unless the Executor says otherwise, and one in any other repository is a prerequisite. This holds too for a pull request the Source finds on the Ticket's branch before the Executor reports it. A deliverable in another repository than the Issue's closes it with `Closes owner/name#<number>`.
+
+When a repository leaves the list, its Threads are no longer read and replies there are dropped. A Ticket that waits for a pull request there stays open, and the Thread's error says why.
 
 #### Prerequisites
 
@@ -207,6 +220,8 @@ Relays to the main Session keep their order, and so do notices; a failed one hol
 ### Source failure
 
 The GitHub Source reads each Issue, pull request and Thread on its own: a failed read keeps its error on its Thread, is read again on the next poll, and counts towards an error of the Source, which it reports after three failed polls in a row by default; any successful poll resets the count.
+
+Repositories are read independently, at most four at once, and an error names the repository it is about. While a repository's default branch has passing CI on a commit older than ten minutes, its CI costs one conditional read a round, which does not count towards GitHub's rate limit; the checks are read again every ten minutes.
 
 GitHub answers 404 also when the agent lost access to a private repository, so a 404 is retried.
 

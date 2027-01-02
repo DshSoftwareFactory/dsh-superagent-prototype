@@ -57,7 +57,7 @@ it('answers each kind of failure with its own status', async () => {
 
 it('decodes path parameters and parses each route\'s query', async () => {
   const seen: unknown[] = []
-  const call = serve({
+  const call = serve({ configured: () => false,
     store: { settings: () => SettingsSchema.parse({}),
       read: { decisions: (filter: unknown, offset: number, limit: number) => { seen.push({ filter, offset, limit }); return { items: [], more: false } } } },
     links: () => () => ({ url: '', label: { zh: '', en: '' } }),

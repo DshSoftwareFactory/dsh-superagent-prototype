@@ -146,6 +146,11 @@ export async function verifyEnvironment(deployment: Pick<Deployment, 'github' | 
   if (helpers.join('\0') !== [`file:${workerGitConfig(stateDir)}`, credentialHelper(github.cli), ''].join('\0')) throw new SetupError('gitTooOld')
 }
 
+/** The github.com repository a directory's `origin` names, as `owner/name`; undefined without a checkout or such a remote. */
+export async function originRepository(directory: string, subprocess: SubprocessRuntime, signal: AbortSignal): Promise<string | undefined> {
+  const url = await runAsWorker(subprocess, ['git', 'remote', 'get-url', 'origin'], directory, AbortSignal.any([signal, AbortSignal.timeout(60_000)])).catch(() => '')
+  return /github\.com[/:]([^/\s]+\/[^/\s]+?)(?:\.git)?\/?$/i.exec(url.trim())?.[1]
+}
 /**
  * Verifies that a ticket directory's local or worktree git config defines no custom `credential.*` or `http.*extraheader`
  * keys, which the agent's git would read from the repository's own config and act on.
