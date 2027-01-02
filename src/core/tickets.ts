@@ -1,7 +1,8 @@
 /** Tickets: their lifecycle from an accept to their end, their Subscriptions and their Inputs. */
 import { key } from './ids.ts'
 import { UserError } from './errors.ts'
-import { latestAssignment, latestReport, liveTicket, readUntil, runningAssignment, settled, threadKey, waitsForPerson } from './model.ts'
+import { latestAssignment, latestReport, liveTicket, readInput, readUntil, runningAssignment, settled, threadKey, waitsForPerson,
+  waitsForPrerequisite, waitsOnly } from './model.ts'
 import type { Assignment, ChannelRef, Evaluation, Follow, Mandate, PolicyEffect, ThreadRef, Ticket, TicketEndBy, TicketInput, TicketOutcome,
   Trigger, TriggerDisposition } from './model.ts'
 import type { AssessmentOutcome } from './ports.ts'
@@ -55,24 +56,45 @@ export class Tickets extends EnginePart {
     this.emit('ticket.created', { ticketId: id, decisionId, strength: mandate.strength })
   }
   /**
-   * Subscribes an open ticket to `thread` and records it in `ticket.follows` (`own` when opened by the ticket).
+   * Records `thread` in an open ticket's `follows` (`own` when opened by the ticket, `prerequisite` when its work waits for the
+   * close; undefined keeps what it was) and subscribes the ticket to it, unless it only waits for it (see `waitsOnly`).
    * @throws UserError when the ticket is unknown or has ended.
    */
-  bind(ticketId: string, thread: ThreadRef, own: boolean): Ticket {
-    if (!liveTicket(this.require(ticketId))) throw new UserError('ticketEnded')
-    this.subscribe(ticketId, thread)
+  bind(ticketId: string, thread: ThreadRef, own: boolean, prerequisite?: boolean): Ticket {
     const ticket = this.require(ticketId)
+    if (!liveTicket(ticket)) throw new UserError('ticketEnded')
     const followed = threadKey(thread)
-    const follow = ticket.follows?.find(item => item.thread === followed)
+    let follow = ticket.follows?.find(item => item.thread === followed)
     // Re-binding a thread reopens it if previously closed; `own` remains true once set.
-    if (follow) { follow.own ||= own; delete follow.closed } else ticket.follows = [...ticket.follows ?? [], { thread: followed, own }]
+    if (follow) { follow.own ||= own; delete follow.closed }
+    else { follow = { thread: followed, own }; ticket.follows = [...ticket.follows ?? [], follow] }
+    if (prerequisite) follow.prerequisite = true
+    else if (prerequisite === false) delete follow.prerequisite
     ticket.updatedAt = this.now()
     this.repo.tickets.save(ticket)
+    // A Thread it only waits for is stored without a Subscription, for its label and link.
+    if (waitsOnly(follow)) this.repo.threads.save(this.thread(thread))
+    else this.subscribe(ticketId, thread)
     return ticket
   }
   /**
-   * Record that a Thread open tickets follow closed, and end each one done with its Threads (see `followsDone`), unless its
-   * work has not finished (see `unfinished`); such work ends the ticket once it reports ready.
+   * Record whether a Thread an open ticket follows is a prerequisite, also once it closed; a ticket that does not follow it is left alone.
+   * @throws UserError when the ticket is unknown or has ended.
+   */
+  setPrerequisite(ticketId: string, thread: string, prerequisite: boolean): void {
+    const ticket = this.require(ticketId)
+    if (!liveTicket(ticket)) throw new UserError('ticketEnded')
+    const follow = ticket.follows?.find(item => item.thread === thread)
+    if (!follow || !!follow.prerequisite === prerequisite) return
+    if (prerequisite) follow.prerequisite = true
+    else delete follow.prerequisite
+    ticket.updatedAt = this.now()
+    this.repo.tickets.save(ticket)
+  }
+  /**
+   * Record that a Thread open tickets follow closed. A ticket it was a prerequisite of gets the close as an Input and goes on.
+   * Each other one that is done with its Threads (see `followsDone`) ends, unless its work has not finished (see `unfinished`);
+   * such work ends the ticket once it reports ready.
    */
   threadClosed(thread: ThreadRef, outcome: 'merged' | 'closed', at: string): void {
     const closed = threadKey(thread)
@@ -81,6 +103,10 @@ export class Tickets extends EnginePart {
       if (!follow) continue
       follow.closed = { at, outcome }
       this.repo.tickets.save(ticket)
+      if (follow.prerequisite) {
+        this.addInput(ticket, { id: key('input', ticket.id, 'prerequisite', closed, outcome, at), kind: 'prerequisite', thread: closed, outcome, at: this.now() })
+        continue
+      }
       const done = this.followsDone(ticket)
       if (!done || this.unfinished(ticket, at)) continue
       // Work resumed after the close and finished ends now.
@@ -89,15 +115,25 @@ export class Tickets extends EnginePart {
     }
   }
   /**
-   * How a ticket that follows Threads is done with them: once no Thread it opened (`own`) is still open, or, when it opened none,
-   * once every one it follows closed. It ends as the latest close among those Threads did; undefined while it is not done.
+   * How a ticket that follows Threads is done with them, its prerequisites aside: once no Thread it opened (`own`) is still
+   * open, or, when it opened none, once every one it follows closed. It ends as the latest close among those Threads did;
+   * undefined while it is not done.
    */
   followsDone(ticket: Ticket): Follow['closed'] {
-    const follows = ticket.follows ?? []
+    const follows = (ticket.follows ?? []).filter(item => !item.prerequisite)
     const own = follows.filter(item => item.own)
     const counted = own.length ? own : follows
     if (!counted.length || counted.some(item => !item.closed)) return undefined
     return counted.map(item => item.closed!).sort((a, b) => a.at.localeCompare(b.at)).at(-1)
+  }
+  /**
+   * How a ready report ends a ticket: as the Threads that hold its result did, once `followsDone` holds; one without such
+   * Threads completes. Undefined while it goes on, as it does while it waits for a prerequisite, whose review the report may
+   * ask for: a deliverable that closed by then is from earlier work, such as before a comment resumed the ticket.
+   */
+  readyOutcome(ticket: Ticket): TicketOutcome | undefined {
+    if (waitsForPrerequisite(ticket)) return undefined
+    return ticket.follows?.some(item => !item.prerequisite) ? this.followsDone(ticket)?.outcome : 'completed'
   }
   /**
    * The Trigger to attach to a ticket, once the ticket may take it.
@@ -182,13 +218,19 @@ export class Tickets extends EnginePart {
   }
   /**
    * Drops a ticket's Subscription to a Thread its worker found unrelated, and hands back, with `reason`, the person's messages there that the ticket decides.
-   * @throws UserError when the ticket is unknown, or `thread` is an origin thread, a bound `follows` thread, or not subscribed.
+   * One the ticket only waits for is waited for no more.
+   * @throws UserError when the ticket is unknown, or `thread` is an origin thread, another `follows` thread, or not subscribed.
    */
   markUnrelated(ticketId: string, thread: string, reason: string): void {
     const ticket = this.require(ticketId)
     if (this.source(ticket)?.threads.some(ref => threadKey(ref) === thread)) throw new UserError('sourceThread')
-    if (ticket.follows?.some(item => item.thread === thread)) throw new UserError('followedThread')
-    if (!this.repo.threads.get(thread)?.subscriptions.includes(ticketId)) throw new UserError('notFollowing')
+    const follow = ticket.follows?.find(item => item.thread === thread)
+    if (follow && !waitsOnly(follow)) throw new UserError('followedThread')
+    if (follow) this.unfollow(ticket, thread)
+    if (!this.repo.threads.get(thread)?.subscriptions.includes(ticketId)) {
+      if (follow) return
+      throw new UserError('notFollowing')
+    }
     this.dropSubscriptions(thread, 'executor', ticketId, reason)
     // Its worker found the Thread is not its ticket's: it hands back, with its reason, the person's messages there it decides.
     for (const trigger of this.triggersOf(ticket)) {
@@ -221,13 +263,15 @@ export class Tickets extends EnginePart {
     this.repo.threads.save(current)
     for (const id of tickets) {
       const ticket = this.repo.tickets.get(id)
-      if (!ticket?.follows?.some(item => item.thread === thread)) continue
-      const { follows: before, ...rest } = ticket
-      const follows = before.filter(item => item.thread !== thread)
-      this.repo.tickets.save(follows.length ? { ...rest, follows } : rest)
+      if (ticket?.follows?.some(item => item.thread === thread)) this.unfollow(ticket, thread)
     }
     for (const id of tickets) this.emit('thread.unsubscribed', { threadKey: current.key, ticketId: id, by, ...(reason ? { reason } : {}) })
     return true
+  }
+  private unfollow(ticket: Ticket, thread: string): void {
+    const { follows: before = [], ...rest } = ticket
+    const follows = before.filter(item => item.thread !== thread)
+    this.repo.tickets.save(follows.length ? { ...rest, follows } : rest)
   }
   /**
    * Add an Input once (idempotently) and ask the Executor to deliver it, or to launch again a pending Assignment whose launch
@@ -345,12 +389,12 @@ export class Tickets extends EnginePart {
     this.options.executor.start(ticket, assignment)
   }
   /**
-   * Put back, ahead of what waits, the Trigger Inputs delivered to `replaced` that no step of its worker took: a cancel may
+   * Put back, ahead of what waits, the Inputs delivered to `replaced` that no step of its worker took (see `ReadInput`): a cancel may
    * have dropped them, or a step that claimed them was cut off, and the new Assignment's launch takes a copy still waiting
    * in the Session out, so its delivery is the only one. An earlier end let go of what earlier Assignments left.
    */
   private requeueUntaken(ticket: Ticket, replaced: Assignment): void {
-    const untaken = ticket.inputs.filter(input => input.kind === 'trigger' && input.readAt === null && input.deliveredTo === replaced.id
+    const untaken = ticket.inputs.filter(input => readInput(input) && input.readAt === null && input.deliveredTo === replaced.id
       && !ticket.undelivered.includes(input.id))
     ticket.undelivered.unshift(...untaken.map(input => input.id))
   }
@@ -383,8 +427,8 @@ export class Tickets extends EnginePart {
   /**
    * Whether a ticket's work has not finished at a close at `at`: its worker took up a person's message the ticket decides and
    * has not reported other than progress, or ended a turn, since its Session took that message into a step, or work resumed
-   * after the close, whose Assignment started after it, has no ready report or Input arrived after that report; a Policy
-   * change asks for no work.
+   * after the close, whose Assignment started after it, has no ready report, waits for a prerequisite, or Input arrived after
+   * that report; a Policy change asks for no work.
    */
   private unfinished(ticket: Ticket, at: string): boolean {
     const until = readUntil(ticket, false)
@@ -394,7 +438,7 @@ export class Tickets extends EnginePart {
     if (taken || !(Date.parse(latest?.createdAt ?? '') > Date.parse(at))) return taken
     const report = latest?.report
     const later = ticket.inputs.some(input => input.kind !== 'policy-changed' && Date.parse(input.at) > Date.parse(report?.at ?? ''))
-    return report?.state !== 'ready' || ticket.undelivered.length > 0 || later
+    return report?.state !== 'ready' || ticket.undelivered.length > 0 || later || waitsForPrerequisite(ticket)
   }
   /** Add a pending Assignment; a failed delivery to the one before it no longer concerns the ticket. */
   private newAssignment(ticket: Ticket): Assignment {

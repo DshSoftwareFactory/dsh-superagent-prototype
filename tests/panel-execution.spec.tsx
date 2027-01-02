@@ -222,3 +222,23 @@ it('sends one stop for a double click on Confirm', async () => {
   await act(async () => { confirm.click(); confirm.click() })
   expect(server.requests.filter(request => request.path === 'tickets/t1/stop')).toHaveLength(1)
 })
+
+it('shows each prerequisite Input with its Thread link and close outcome', async () => {
+  const t1 = server.ticketDetails.t1!
+  server.ticketDetails.t1 = { ...t1,
+    threads: [threadSummary(), { ...threadSummary({ key: 'github:15', source: 'github', title: '#15 Prepare helper' }), prerequisite: 'merged' }],
+    inputs: [
+      { id: 'p2', kind: 'prerequisite', thread: 'github:16', outcome: 'closed', at: '2026-09-22T00:07:00Z', delivered: true },
+      { id: 'p1', kind: 'prerequisite', thread: 'github:15', outcome: 'merged', at: '2026-09-22T00:06:00Z', delivered: true },
+    ] }
+  at({ page: 'execution', id: 't1' })
+  await mount()
+  await click(zh.deliveredInputs.replace('{count}', '2'))
+  expect(all('.dt-disclosure-body .dt-row-title').map(title => title.textContent)).toEqual(['github:16', '#15 Prepare helper'])
+  expect(all('.dt-disclosure-body .dt-row-meta span:first-child').map(item => item.textContent)).toEqual([zh['prerequisite.closed'], zh['prerequisite.merged']])
+  await remount(en)
+  await click(en.deliveredInputs.replace('{count}', '2'))
+  expect(all('.dt-disclosure-body .dt-row-meta span:first-child').map(item => item.textContent)).toEqual([en['prerequisite.closed'], en['prerequisite.merged']])
+  await click(find('#15 Prepare helper', '.dt-disclosure-body button'))
+  expect(tab(en['tab.trigger']).getAttribute('aria-selected')).toBe('true')
+})

@@ -56,9 +56,17 @@ export interface SourceContext {
     get(id: string): Ticket | undefined
     /** Open tickets, newest first. */
     open(): Ticket[]
-    /** Binds an open ticket to follow a Source Thread (`own` when opened by the ticket) so the Thread's close, not a ready report, ends the ticket. */
-    bindThread(id: string, thread: ThreadRef, own: boolean): void
-    /** Reports that a followed Thread closed at `at`; each open ticket following it ends once no `own` Thread remains open and no resumed work is still running. */
+    /**
+     * Binds an open ticket to follow a Source Thread (`own` when opened by the ticket) so the Thread's close, not a ready report,
+     * ends the ticket. A `prerequisite` wakes the ticket when it closes instead (see `Follow.prerequisite`).
+     */
+    bindThread(id: string, thread: ThreadRef, own: boolean, prerequisite?: boolean): void
+    /** Takes a Thread the ticket follows, closed ones included, as a prerequisite of its work or as its result. */
+    setPrerequisite(id: string, thread: ThreadRef, prerequisite: boolean): void
+    /**
+     * Reports that a followed Thread closed at `at`; each open ticket following it ends once no `own` Thread remains open and no
+     * resumed work is still running, and each one it was a prerequisite of goes on with the close as an Input.
+     */
     threadClosed(thread: ThreadRef, outcome: 'merged' | 'closed', at: string): void
   }
   triggers: { get(id: string): Trigger | undefined; /** The newest Trigger on a Thread. */ latest(thread: string): Trigger | undefined }

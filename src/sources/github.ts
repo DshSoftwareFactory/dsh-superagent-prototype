@@ -9,7 +9,7 @@ import { branchCiTrigger, ciTrigger, commentTrigger, CommentSchema, githubAddres
   from './github-trigger.ts'
 import { githubLink, sendGithub } from './github-channel.ts'
 import type { GithubComment, PullRef } from './github-trigger.ts'
-import { linkOriginIssue, observePull, pullsOf, readPull, type Pull } from './github-pull.ts'
+import { linkOriginIssue, nameThread, observePull, onlyAwaited, pullsOf, readPull, type Pull } from './github-pull.ts'
 import { health, sourceContext, type Health, type SourceContext } from './host.ts'
 import { KV } from '../kv.ts'
 import { cursorAt, pause, POLL_HORIZON_MS, pollThreads as pollEach } from './poll.ts'
@@ -431,7 +431,8 @@ export async function pollTicketPulls(ctx: SourceContext, signal?: AbortSignal, 
     if (stopped(ctx, round)) return
     try {
       const pr = await pull(ctx, round, number)
-      if (pr.state !== 'closed' && !pr.merged) {
+      // Of a PR its tickets only wait for, just the end matters, not its CI.
+      if (pr.state !== 'closed' && !pr.merged && !onlyAwaited(ctx, number)) {
         // A PR the agent opened for a ticket that started on an Issue closes that Issue when it merges.
         // Its own failure does not hold back the PR's CI poll.
         try { await linkOriginIssue(ctx, pr, round.signal) } catch (error) { if (!stopped(ctx, round)) failed(ctx, round, number, error) }
@@ -451,10 +452,7 @@ async function pollChecks(ctx: SourceContext, round: Round, number: number, pr: 
   ctx.state.set(KV.github.ci(number), { fingerprint, revision })
   ctx.threads.describe(`github:${number}`, { facts: { ci: ciFact(ciCounts(snapshot)) } })
 }
-function nameThread(ctx: SourceContext, number: number, title: string): void {
-  ctx.threads.patch(`github:${number}`, { title })
-  ctx.threads.describe(`github:${number}`, { label: `#${number} ${title}`, facts: { number: { value: `#${number}` } } })
-}
+
 /** Polls subscribed Issue and PR Threads not already read in this round; a deleted (410) Issue is still polled within the horizon (costing one read) and does not fail the round. */
 export async function pollThreads(ctx: SourceContext, signal?: AbortSignal, round = newRound(signal)): Promise<void> {
   await pollEach(ctx, SOURCE, () => stopped(ctx, round), async thread => {

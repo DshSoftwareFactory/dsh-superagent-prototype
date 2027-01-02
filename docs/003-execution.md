@@ -128,6 +128,20 @@ When the Ticket started on an Issue, the GitHub Source appends `Closes #<number>
 
 The Ticket is done when none of the pull requests it opened remain open. If it opened none, all pull requests it follows must be closed. It then ends with the outcome of the last relevant close and keeps its Subscriptions, allowing a later human comment to resume it.
 
+#### Prerequisites
+
+Work sometimes has to wait for another pull request to merge first. The Executor reports that one with `pr_role: prerequisite`; every other followed pull request is a deliverable, and only deliverables decide when the Ticket is done.
+
+When a prerequisite merges, or closes without merging, the Ticket gets an Input and its Executor goes on in the same Session. That Input counts as what the Ticket waited for, so it also reaches an Executor that reported `blocked` or `failed`. A restart or a retry delivers it again if the Executor had not read it.
+
+A `ready` Report on a Ticket with an open prerequisite asks people to review it. It does not end the Ticket while one is open or its close is unread, even if a deliverable from earlier work has merged. Once none is, it ends a Ticket that has only prerequisites as completed. A `ready` Report that names a prerequisite which ended before the Ticket followed it as one is refused: nothing would wake the Executor, so it is told to go on at once.
+
+The Ticket's own prerequisites are subscribed to like its other pull requests. Merging one must not close the Issue the Ticket started on, so on the next poll every closing reference to that Issue in its description, such as `Fixes #<number>`, becomes `Part of #<number>`. Closing keywords in commit messages cannot be changed this way; the Executor is told not to write them. If the pull request becomes the deliverable after all, the answer to that Report asks the Executor to write the closing reference again.
+
+As for any pull request of the Ticket, the last path segment of its branch must be the Ticket's name, such as `prep/<name>` beside `superagent/<name>`. The agent's pull request from any other branch is only waited for, which the answer to the Report says.
+
+A pull request the agent did not open, such as a release bot's, can be a prerequisite of any number of Tickets. They only wait for its end: its comments and CI reach none of them, and its messages grant nothing. `orchestrator_thread_unrelated` ends the wait.
+
 A close does not end the Ticket while resumed, retried or recovered work is unfinished. It also waits if the Executor acknowledged or answered a follow-up it owns but has not since made a non-progress Report or ended a turn after reading that message. A later `ready` Report ends the Ticket once the same pull-request completion rule is satisfied.
 
 Chat Channels receive one final notice about the pull-request outcome. GitHub already displays the outcome on the pull request itself. Removing a Ticket's Subscription to a pull request also stops it following that pull request.

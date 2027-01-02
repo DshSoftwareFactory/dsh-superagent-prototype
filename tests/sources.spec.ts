@@ -6,7 +6,7 @@ import { KV } from '../src/kv.ts'
 import { apply as applyFeishu, pollThreads as pollFeishuThreads } from '../src/sources/feishu.ts'
 import { runFeishu } from '../src/sources/feishu-loops.ts'
 import { UserSchema, commentTrigger, githubAddress, githubChannel, issueTrigger, type GithubComment, type GithubIssue } from '../src/sources/github-trigger.ts'
-import { claimPull, closingBody, linkOriginIssue, observePull, pullEndNotices, pullOf, ticketBranch, type Pull } from '../src/sources/github-pull.ts'
+import { claimNote, claimPull, closingBody, linkOriginIssue, observePull, pullEndNotices, pullOf, ticketBranch, type Pull } from '../src/sources/github-pull.ts'
 import { ciCounts, ciFact, ciSummary } from '../src/sources/github-read.ts'
 import { apply as applyGithub, githubKind, pollFailure, pollRound } from '../src/sources/github.ts'
 import { pollThreads as pollGithubThreads } from '../src/sources/github.ts'
@@ -496,6 +496,68 @@ describe('github source', () => {
     expect(await linkOriginIssue(h, { ...endedPull(40, '2026-09-02T00:00:00Z'), user: pr.user, head: pr.head })).toBe(false)
     expect(await linkOriginIssue(h, { ...pr, user: { login: 'carol' } })).toBe(false)
     expect(api).not.toHaveBeenCalled()
+    h.store.close()
+  })
+  it('keeps the merge of a prerequisite from closing the Issue its ticket started on', async () => {
+    const h = host()
+    const issue = issueTrigger({ number: 7, title: 'Margin', body: '@agent-bot fix it', user: { login: 'alice', type: 'User' },
+      created_at: '2026-09-01T00:00:00Z', html_url: 'https://github.com/acme/widgets/issues/7' }, 'agent-bot')
+    h.store.triggers.save(issue)
+    h.store.tickets.save({ ...openTicket('t7'), execution: execution('fix-7'), origin: { triggerId: issue.id, triggerIds: [issue.id] } })
+    const api = vi.spyOn(h.commands, 'api').mockResolvedValue({} as never)
+    const pr = { ...agentsPull(40, 'agent/fix-7'), body: 'Prepares the fix.' }
+    expect(claimPull(h, 't7', pr, 'prerequisite')).toBeUndefined()
+    expect(await linkOriginIssue(h, pr)).toBe(false)
+    expect(api).not.toHaveBeenCalled()
+    // A line added while the PR passed for the deliverable is taken back.
+    expect(await linkOriginIssue(h, { ...pr, body: 'Prepares the fix.\n\nCloses #7' })).toBe(true)
+    expect(api).toHaveBeenCalledWith(expect.anything(), 'pulls/40', '--method', 'PATCH', '-f', 'body=Prepares the fix.\n\nPart of #7')
+    // So is every other way GitHub reads a closing reference, wherever the worker wrote it.
+    for (const [body, partial] of [['Fixes #7.\n\nDetails', 'Part of #7.\n\nDetails'], ['Closes #7\n\n---\nfooter', 'Part of #7\n\n---\nfooter'],
+      ['resolved: acme/widgets#7 and fix https://github.com/acme/widgets/issues/7', 'Part of acme/widgets#7 and Part of https://github.com/acme/widgets/issues/7']]) {
+      api.mockClear()
+      expect(await linkOriginIssue(h, { ...pr, body }), body).toBe(true)
+      expect(api.mock.calls[0]!.at(-1)).toBe(`body=${partial}`)
+    }
+    for (const body of ['Part of #7', 'Fixes #70', 'Prefixes #7']) expect(await linkOriginIssue(h, { ...pr, body }), body).toBe(false)
+    // As the deliverable after all it is to close the Issue again, which only the worker can judge.
+    const partial = { ...pr, body: 'Part of #7' }
+    expect(claimPull(h, 't7', partial, 'deliverable')).toBeUndefined()
+    expect(claimNote(h, 't7', partial, 'prerequisite')).toContain('write Closes #7')
+    expect(claimNote(h, 't7', partial, 'deliverable')).toBeUndefined()
+    expect(claimNote(h, 't7', { ...pr, body: 'Closes #7' }, 'prerequisite')).toBeUndefined()
+    expect(claimPull(h, 't7', pr, 'prerequisite')).toBeUndefined()
+    // The deliverable on the same branch name is still found beside it, and has its own role.
+    await observePull(h, agentsPull(41, 'agent/fix-7'))
+    expect(h.store.tickets.get('t7')!.follows).toEqual([{ thread: 'github:40', own: true, prerequisite: true }, { thread: 'github:41', own: true }])
+    expect(pullOf(h.store.tickets.get('t7')!)).toBe(41)
+    await observePull(h, endedPull(40, '2026-09-02T00:00:00Z'))
+    expect(h.store.tickets.get('t7')).not.toHaveProperty('ended')
+    await observePull(h, endedPull(41, '2026-09-03T00:00:00Z'))
+    const ended = h.store.tickets.get('t7')!
+    expect(ended).toMatchObject({ ended: { outcome: 'merged' } })
+    const told = { ...ended, channels: [{ source: 'feishu', thread: 'feishu:oc_1', address: { chatId: 'oc_1' } }] }
+    expect(pullEndNotices(told, 'fix it', 'acme/widgets').map(notice => notice.text)).toEqual([expect.stringContaining('PR #41')])
+    h.store.close()
+  })
+  it('lets tickets wait for someone else\'s PR, of which it reads neither the discussion nor the CI', async () => {
+    const h = host()
+    h.store.tickets.save({ ...openTicket('t1'), execution: execution('fix-1') })
+    h.store.tickets.save({ ...openTicket('t2'), execution: execution('fix-2') })
+    expect(claimPull(h, 't1', openPull(50))).toContain('pr_role prerequisite')
+    for (const id of ['t1', 't2']) expect(claimPull(h, id, openPull(50), 'prerequisite')).toBeUndefined()
+    // Reported again without a role, it keeps the one it has.
+    expect(claimPull(h, 't1', openPull(50))).toBeUndefined()
+    expect(h.store.threads.get('github:50')).toMatchObject({ subscriptions: [], meta: { label: '#50 Fix the margin' } })
+    const reads = github(h, { 'pulls/50': openPull(50), notifications: [] })
+    await pollRound(h)
+    expect(bare(reads)).toEqual(['notifications', 'pulls/50'])
+    github(h, { 'pulls/50': endedPull(50, '2026-09-02T00:00:00Z'), notifications: [] })
+    await pollRound(h)
+    for (const id of ['t1', 't2']) {
+      expect(h.store.tickets.get(id)!.inputs).toEqual([expect.objectContaining({ kind: 'prerequisite', thread: 'github:50', outcome: 'merged' })])
+      expect(h.store.tickets.get(id)).not.toHaveProperty('ended')
+    }
     h.store.close()
   })
   it('does not link a PR to an Issue when its ticket started on a PR', async () => {

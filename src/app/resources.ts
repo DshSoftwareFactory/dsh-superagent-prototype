@@ -270,7 +270,8 @@ const ROUTES: readonly Route[] = [
       const bound = new Set((ticket.follows ?? []).map(follow => follow.thread))
       const subscribed = host.store.read.subscribedThreads().filter(thread => thread.subscriptions.includes(id))
       const marked = (key: string, context: boolean): TicketThread =>
-        ({ thread: key, ...context ? { context: true } : {}, ...bound.has(key) ? { bound: true } : {} })
+        ({ thread: key, ...context ? { context: true } : {}, ...bound.has(key) ? { bound: true } : {},
+          ...ticket.follows?.some(follow => follow.thread === key && follow.prerequisite) ? { prerequisite: true } : {} })
       const threads = [...subscribed.map(thread => marked(thread.key, !!thread.context?.includes(id))),
         ...[...bound].filter(key => !subscribed.some(thread => thread.key === key)).map(key => marked(key, false))]
       return { ...ticketDetails(ticket, threads, batchOf(host, ticket), !!ticketId), ...retry }

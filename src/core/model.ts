@@ -259,6 +259,13 @@ export type TicketInput =
   | { id: string; kind: 'text'; text: string; at: string }
   /** A fact the main Session gave the ticket from other work: context, which asks for nothing and grants nothing. */
   | { id: string; kind: 'note'; text: string; at: string }
+  /** A Thread the ticket waited for closed (see `Follow.prerequisite`), which its worker goes on from; it grants nothing. */
+  | { id: string; kind: 'prerequisite'; thread: string; outcome: 'merged' | 'closed'; at: string
+    /** As for a Trigger: `null` while the message waits in the worker's Session. */
+    readAt?: string | null; deliveredTo?: string }
+/** Inputs whose reading by the worker is recorded, so a restart or a retry delivers again one it never read. */
+export type ReadInput = Extract<TicketInput, { kind: 'trigger' | 'prerequisite' }>
+export const readInput = (input: TicketInput): input is ReadInput => input.kind === 'trigger' || input.kind === 'prerequisite'
 
 /**
  * How a Policy change bears on a ticket: the rules it was accepted under that changed, with their instruction now, or no
@@ -296,7 +303,7 @@ export interface Ticket {
   /**
    * Threads a Source made the ticket follow, such as its pull requests': a `ready` report ends the ticket only once
    * `followsDone` holds; the close that makes it hold ends the ticket with that outcome unless its work has not finished (see
-   * `Tickets.unfinished`), and then its next `ready` or `dropped` report ends it.
+   * `Tickets.unfinished`), and then its next `ready` or `dropped` report ends it. The close of a prerequisite never ends it.
    */
   follows?: Follow[]
   /** People's questions the worker answered, whose answers the main Session may send. */
@@ -314,8 +321,13 @@ export interface Ticket {
  * A Thread a ticket follows, by its key: `own` when the ticket opened it, such as its own pull request, and when and how it
  * closed. `followsDone` holds once no Thread of its own is open, or, when the ticket has no `own` Thread, once every followed
  * Thread closed; the ticket then ends unless its work has not finished (see `Tickets.unfinished`).
+ * A `prerequisite` is a Thread whose close the ticket's work waits for, not its result: `followsDone` leaves it out, and its
+ * close gives the worker an Input. One that is not `own`, such as a colleague's pull request, is only waited for: the ticket
+ * does not subscribe to it, so its messages neither reach nor resume the ticket.
  */
-export interface Follow { thread: string; own: boolean; closed?: { at: string; outcome: 'merged' | 'closed' } }
+export interface Follow { thread: string; own: boolean; prerequisite?: true; closed?: { at: string; outcome: 'merged' | 'closed' } }
+/** Whether a ticket only waits for a Thread to close, without a part in it. */
+export const waitsOnly = (follow: Follow): boolean => !!follow.prerequisite && !follow.own
 export interface Execution { name: string; directory: string; assignment: string }
 
 /** Whether a ticket is open: it has not ended. */
@@ -346,12 +358,23 @@ export function readUntil(ticket: Pick<Ticket, 'assignments'>, progress = true):
   const report = ticket.assignments.findLast(assignment => assignment.report && (progress || assignment.report.state !== 'progress'))?.report
   return [report?.at ?? '', ...ticket.assignments.map(assignment => assignment.idleAt ?? '')].reduce((a, b) => a > b ? a : b)
 }
+/** Whether a prerequisite's close still has to reach the worker: it waits for delivery, or in the Session of the latest Assignment. */
+const unreadClose = (ticket: Ticket, input: TicketInput): boolean => input.kind === 'prerequisite' && !input.readAt
+  && (ticket.undelivered.includes(input.id) || (input.readAt === null && input.deliveredTo === latestAssignment(ticket)?.id))
+/** Whether the work waits for a prerequisite: one is open, or its close has not been read. */
+export const waitsForPrerequisite = (ticket: Ticket): boolean => !!ticket.follows?.some(follow => follow.prerequisite && !follow.closed)
+  || ticket.inputs.some(input => unreadClose(ticket, input))
 /**
  * Whether a ticket waits for a person: its latest Assignment reported blocked or failed, and no person's message reached it
- * since. A later report that is neither, a person's message, or a retry, which starts a new Assignment, lifts it.
+ * since. A later report that is neither, a person's message, or a retry, which starts a new Assignment, lifts it. So does the
+ * close of a prerequisite, which may be just what the worker was blocked on; after a failed launch or turn, only a close that
+ * arrived or was read since, as a failed step may have dropped one that was already delivered.
  */
 export function waitsForPerson(ticket: Ticket): boolean {
   const report = latestAssignment(ticket)?.report
   if (report?.state !== 'blocked' && report?.state !== 'failed') return false
-  return !ticket.inputs.some(input => input.kind === 'trigger' && input.human && !input.context && input.at > report.at)
+  return !ticket.inputs.some(input => input.kind === 'trigger' ? input.human && !input.context && input.at > report.at
+    : input.kind === 'prerequisite' && (report.state === 'failed'
+      ? input.at > report.at || (input.readAt ?? '') > report.at
+      : unreadClose(ticket, input) || (input.readAt ?? '') > report.at))
 }
