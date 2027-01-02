@@ -10,29 +10,33 @@ import { ActionLink, ConfirmButton, ExternalLink, Hint, KeyValues, LabelValue, L
   StageMark, When } from './widgets.tsx'
 
 type Input = TicketPageView['inputs'][number]
-function InputLine({ input, earlier = [] }: { input: Input; earlier?: { id: string; at: string; preview: string }[] }) {
+function InputLine({ input, threads, earlier = [] }: { input: Input; threads: TicketPageView['threads']
+  earlier?: { id: string; at: string; preview: string }[] }) {
   const { t, navigate } = usePanel()
   const trigger = input.kind === 'trigger' ? input.trigger : undefined
+  const prerequisite = input.kind === 'prerequisite' ? threads.find(thread => thread.key === input.thread)?.title ?? input.thread : undefined
   return <li className="dt-row">
     <Dot state={input.delivered ? 'idle' : 'warning'} label={input.delivered ? t('inputDelivered') : t('inputUndelivered')} />
     <div className="dt-row-main">
       {trigger ? <div className="dt-row-title"><button type="button" className="dt-open" onClick={() => navigate({ page: 'trigger',
         id: trigger.thread, query: { trigger: trigger.id } })}>
         {actorName(t, trigger.actor)}{t('labelSeparator')}{readableMarkers(t, trigger.preview) || t('empty')}
-      </button></div> : <div className="dt-row-title">{valueLabel(t, 'input', input.kind)}</div>}
-      <div className="dt-row-meta">{input.kind === 'trigger' && <span>{valueLabel(t, 'input', input.kind)}</span>}<When
-        at={input.at} /></div>
+      </button></div> : input.kind === 'prerequisite' ? <div className="dt-row-title"><button type="button" className="dt-open"
+        onClick={() => navigate({ page: 'trigger', id: input.thread })}>{readableMarkers(t, prerequisite!)}</button></div>
+        : <div className="dt-row-title">{valueLabel(t, 'input', input.kind)}</div>}
+      <div className="dt-row-meta">{input.kind === 'trigger' ? <span>{valueLabel(t, 'input', input.kind)}</span>
+        : input.kind === 'prerequisite' ? <span>{valueLabel(t, 'prerequisite', input.outcome)}</span> : null}<When at={input.at} /></div>
       {(input.kind === 'text' || input.kind === 'note') && input.text && <div className="dt-row-quote"><MarkdownLite text={input.text} /></div>}
       {trigger?.handback && <Hint>{t('inputHandedBack', { reason: trigger.handback.reason })}</Hint>}
       <Earlier items={earlier} />
     </div>
   </li>
 }
-function InputList({ inputs }: { inputs: Input[] }) {
+function InputList({ inputs, threads }: { inputs: Input[]; threads: TicketPageView['threads'] }) {
   const sender = (input: Input) => input.kind === 'trigger' && input.trigger && !input.trigger.human
     ? `${input.trigger.actor.source}:${input.trigger.actor.id}` : undefined
   const shown = (input: Input) => ({ id: input.id, at: input.at, preview: input.kind === 'trigger' ? input.trigger?.preview ?? '' : '' })
-  return <ul className="dt-list">{automatedRuns(inputs, sender).map(run => <InputLine key={run.item.id} input={run.item}
+  return <ul className="dt-list">{automatedRuns(inputs, sender).map(run => <InputLine key={run.item.id} input={run.item} threads={threads}
     earlier={run.earlier.map(shown)} />)}</ul>
 }
 
@@ -155,7 +159,7 @@ export function TicketPage({ id }: { id: string }) {
     <MandateDetails ticket={data} actor={actor} />
     {undelivered.length > 0 && <Section title={t('undeliveredInputs')} count={undelivered.length}>
       <Hint>{data.deliveryError ? t('inputRetryHint') : data.paused ? t('inputPausedHint') : t('inputWaitingHint')}</Hint>
-      <InputList inputs={undelivered} />
+      <InputList inputs={undelivered} threads={data.threads} />
     </Section>}
     {data.threads.length > 0 && <Section title={t('subscribedThreads')} count={data.threads.length}>
       <ul className="dt-list">{data.threads.map(thread => <ThreadLine key={thread.key} thread={thread} ticketId={data.id}
@@ -179,7 +183,7 @@ export function TicketPage({ id }: { id: string }) {
       </Details>
       {data.inputs.length > undelivered.length && <Details icon="inbox" title={t('deliveredInputs',
         { count: data.inputs.length - undelivered.length })}>
-        <InputList inputs={data.inputs.filter(input => input.delivered)} />
+        <InputList inputs={data.inputs.filter(input => input.delivered)} threads={data.threads} />
       </Details>}
       <Details icon="hash" title={t('identifiers')}>
         <KeyValues rows={[[t('ticketId'), <span className="dt-mono">{data.id}</span>], [t('executionDirectory'), <span
